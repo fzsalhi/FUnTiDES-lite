@@ -54,10 +54,19 @@ Both SEM and FD applications are compiled.
 
 ```sh
 # Run SEM simulation with 100 x 100 x 100 elements
-./src/main/semproxy -ex 100
+./bin/semproxy \
+    --order 3 \
+    --ex 50 --ey 50 --ez 50 \
+    --lx 2000 --ly 2000 --lz 2000 \
+    --implem makutu --mesh cartesian --method sem \
+    --auto-dt --timemax 1.0 \
+    --is-snapshots \
+    --snap-time-interval 10 \
+    --snap-folder results/snapshots_bin \
+    --snap-format bin (ou csv)
 
 # Run FD simulation
-./src/main/fdproxy
+./bin/fdproxy
 ```
 
 ---
