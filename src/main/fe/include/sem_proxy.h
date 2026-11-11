@@ -96,6 +96,10 @@ class SEMproxy
    */
   float find_cfl_dt(float cfl_factor);
   void saveSnapshot(int timestep);
+  void saveSnapshotBin(int timestep);
+  // Nodes written in a snapshot: all of them, or only those of the active
+  // slice plane (steering). Shared by the CSV and binary outputs.
+  std::vector<int> snapshotNodes() const;
   // In-situ statistics of one pressure column computed on the device with
   // Kokkos::parallel_reduce. It must be public: nvcc forbids extended
   // lambdas (KOKKOS_LAMBDA) inside private/protected member functions.
@@ -127,6 +131,9 @@ class SEMproxy
   std::vector<int> node_order_;
     // True: the CSV snapshots are not written (replaced by the .cmp files)
   bool compress_no_csv_ = false;
+  // Snapshot format (--snap-format): "csv", "bin" or "both"
+  std::string snap_format_ = "csv";
+  bool coords_written_ = false;  // coords.bin already written (full field)
   // Steering (--insitu-extra steering): control file re-read every
   // steer_interval_ steps. See steerFromFile().
   std::string steer_file_;

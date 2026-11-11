@@ -55,6 +55,7 @@ class SemProxyOptions
   bool is_snapshots = false;
   int snap_time_interval = 50;
   std::string snap_folder = "../data";
+  std::string snap_format = "csv";  // csv | bin | both
   std::string visu_plane = "XY";
   float visu_position = 0.5f;
   int visu_width = 256;
@@ -172,6 +173,8 @@ class SemProxyOptions
         cxxopts::value<int>(o.snap_time_interval))
         ("snap-folder", "Output folder for snapshots",
         cxxopts::value<std::string>(o.snap_folder))
+        ("snap-format", "Snapshot format: csv | bin | both",
+        cxxopts::value<std::string>(o.snap_format)->default_value("csv"))
         ("stats-interval",
         "Number of time steps between two in-situ statistics (0 = disabled)",
         cxxopts::value<int>(o.stats_interval))

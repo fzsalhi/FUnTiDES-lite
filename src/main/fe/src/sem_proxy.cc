@@ -95,6 +95,10 @@ SEMproxy::SEMproxy(const SemProxyOptions& opt)
   if (opt.insitu_extra == "steering" && steer_file_.empty())
     throw std::runtime_error("--insitu-extra steering requires --steer-file");
 
+  snap_format_ = opt.snap_format;
+  if (snap_format_ != "csv" && snap_format_ != "bin" && snap_format_ != "both")
+    throw std::runtime_error("--snap-format must be csv, bin or both");
+
      compress_no_csv_ = (opt.compress_no_csv != 0);
   if (compress_no_csv_ && opt.insitu_compress == "none")
     throw std::runtime_error("--compress-no-csv requires --insitu-compress");
@@ -589,9 +593,36 @@ float SEMproxy::find_cfl_dt(float cfl_factor)
   float dt = cfl_factor * min_spacing / (sqrtDim3 * v_max);
   return dt;
 }
-void SEMproxy::saveSnapshot(int timestep)
+// Nodes written in a snapshot. Steering: when a slice plane is active, keep
+// only the nodes of the plane closest to the requested position. All the nodes
+// of one plane share the same coordinate up to rounding, hence the small
+// tolerance.
+std::vector<int> SEMproxy::snapshotNodes() const
 {
   const int nbNodes = m_mesh->getNumberOfNodes();
+  std::vector<int> nodes;
+  nodes.reserve(nbNodes);
+  if (slice_axis_ < 0)
+  {
+    for (int n = 0; n < nbNodes; ++n) nodes.push_back(n);
+    return nodes;
+  }
+  double dmin = std::numeric_limits<double>::max();
+  for (int n = 0; n < nbNodes; ++n)
+    dmin = std::min(dmin, std::abs(m_mesh->nodeCoord(n, slice_axis_) -
+                                   slice_value_));
+  const double sliceDist = dmin + 1e-5 * (1.0 + std::abs(slice_value_));
+  for (int n = 0; n < nbNodes; ++n)
+    if (std::abs(m_mesh->nodeCoord(n, slice_axis_) - slice_value_) <= sliceDist)
+      nodes.push_back(n);
+  return nodes;
+}
+
+void SEMproxy::saveSnapshot(int timestep)
+{
+  if (snap_format_ != "csv") saveSnapshotBin(timestep);
+  if (snap_format_ == "bin") return;
+
   std::filesystem::create_directories(snap_folder_);
   char filename[256];
   snprintf(filename, sizeof(filename), "%s/snapshot_it_%06d.csv",
@@ -601,24 +632,8 @@ void SEMproxy::saveSnapshot(int timestep)
     throw std::runtime_error("Impossible d'ouvrir le fichier snapshot CSV.");
   file << "x,y,z,pressure\n";
   file << std::setprecision(9);
-   // Steering: when a slice plane is active, keep only the nodes of the plane
-  // closest to the requested position. All the nodes of one plane share the
-  // same coordinate up to rounding, hence the small tolerance.
-  double sliceDist = 0.0;
-  if (slice_axis_ >= 0)
+  for (int n : snapshotNodes())
   {
-    double dmin = std::numeric_limits<double>::max();
-    for (int n = 0; n < nbNodes; ++n)
-      dmin = std::min(dmin, std::abs(m_mesh->nodeCoord(n, slice_axis_) -
-                                     slice_value_));
-    sliceDist = dmin + 1e-5 * (1.0 + std::abs(slice_value_));
-  }
-  for (int n = 0; n < nbNodes; ++n)
-  {
-
-    if (slice_axis_ >= 0 &&
-        std::abs(m_mesh->nodeCoord(n, slice_axis_) - slice_value_) > sliceDist)
-      continue;
     file << m_mesh->nodeCoord(n, 0) << ','
          << m_mesh->nodeCoord(n, 1) << ','
          << m_mesh->nodeCoord(n, 2) << ','
@@ -626,6 +641,51 @@ void SEMproxy::saveSnapshot(int timestep)
   }
   if (!file)
     throw std::runtime_error("Erreur pendant l'ecriture du snapshot CSV.");
+}
+
+// Binary snapshot: raw float32 pressure, one value per node, same node order
+// as the CSV. The coordinates do not change: coords.bin (x,y,z interleaved,
+// float32) is written once. When a slice is active the nodes may change from
+// one step to the next, so coords_it_XXXXXX.bin is written at every step.
+// Readable with numpy: np.fromfile(f, dtype=np.float32) (see io_utils.py).
+void SEMproxy::saveSnapshotBin(int timestep)
+{
+  std::filesystem::create_directories(snap_folder_);
+  const std::vector<int> nodes = snapshotNodes();
+
+  auto writeFloats = [](const std::string& name, const std::vector<float>& v) {
+    std::ofstream f(name, std::ios::binary);
+    if (!f) throw std::runtime_error("Impossible d'ouvrir " + name);
+    f.write(reinterpret_cast<const char*>(v.data()),
+            static_cast<std::streamsize>(v.size() * sizeof(float)));
+    if (!f) throw std::runtime_error("Erreur d'ecriture sur " + name);
+  };
+
+  // pressure
+  std::vector<float> p(nodes.size());
+  for (std::size_t k = 0; k < nodes.size(); ++k)
+    p[k] = static_cast<float>(pnGlobal(nodes[k], i2));
+  char name[256];
+  snprintf(name, sizeof(name), "%s/snapshot_it_%06d.bin",
+           snap_folder_.c_str(), timestep);
+  writeFloats(name, p);
+
+  // coordinates
+  const bool sliced = slice_axis_ >= 0;
+  if (sliced || !coords_written_)
+  {
+    std::vector<float> xyz(3 * nodes.size());
+    for (std::size_t k = 0; k < nodes.size(); ++k)
+      for (int d = 0; d < 3; ++d)
+        xyz[3 * k + d] = static_cast<float>(m_mesh->nodeCoord(nodes[k], d));
+    if (sliced)
+      snprintf(name, sizeof(name), "%s/coords_it_%06d.bin",
+               snap_folder_.c_str(), timestep);
+    else
+      snprintf(name, sizeof(name), "%s/coords.bin", snap_folder_.c_str());
+    writeFloats(name, xyz);
+    if (!sliced) coords_written_ = true;
+  }
 }
 // sismos : lit le fichier des recepteurs.
 // Une ligne = un recepteur "x,y,z" (virgules, espaces ou ';' acceptes).
