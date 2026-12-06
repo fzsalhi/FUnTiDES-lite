@@ -628,7 +628,8 @@ float SEMproxy::find_cfl_dt(float cfl_factor)
   float dt = cfl_factor * min_spacing / (sqrtDim3 * v_max);
   return dt;
 }
-<<<<<<< HEAD
+namespace fs = std::filesystem;
+
 // Nodes written in a snapshot. Steering: when a slice plane is active, keep
 // only the nodes of the plane closest to the requested position. All the nodes
 // of one plane share the same coordinate up to rounding, hence the small
@@ -654,47 +655,18 @@ std::vector<int> SEMproxy::snapshotNodes() const
   return nodes;
 }
 
-void SEMproxy::saveSnapshot(int timestep)
-{
-  if (snap_format_ != "csv") saveSnapshotBin(timestep);
-  if (snap_format_ == "bin") return;
-
-  std::filesystem::create_directories(snap_folder_);
-  char filename[256];
-  snprintf(filename, sizeof(filename), "%s/snapshot_it_%06d.csv",
-           snap_folder_.c_str(), timestep);
-  std::ofstream file(filename);
-  if (!file.is_open())
-    throw std::runtime_error("Impossible d'ouvrir le fichier snapshot CSV.");
-  file << "x,y,z,pressure\n";
-  file << std::setprecision(9);
-  for (int n : snapshotNodes())
-  {
-    file << m_mesh->nodeCoord(n, 0) << ','
-         << m_mesh->nodeCoord(n, 1) << ','
-         << m_mesh->nodeCoord(n, 2) << ','
-         << pnGlobal(n, i2) << '\n';
-=======
-namespace fs = std::filesystem;
-
+// Snapshot in the formats asked by --snap-format (csv, bin or both), plus a
+// JSON sidecar read by tp2/io_utils.py. The nodes come from snapshotNodes()
+// (all of them, or the steering slice plane). Binary: raw float32 pressure;
+// coords.bin (x,y,z float32) written once, or coords_snapshot_it_XXXXXX.bin
+// at every step when a slice is active (the node set may change).
+// Column i1 = newest field (same column as the compressed snapshots).
 void SEMproxy::saveSnapshot(int timestep)
 {
   Kokkos::fence();
   const auto start = tp1::Clock::now();
   fs::create_directories(snap_folder_);
-  const int count = m_mesh->getNumberOfNodes();
-  std::vector<int> nodes;
-  nodes.reserve(count);
-  double distance = 0;
-  if (slice_axis_ >= 0) {
-    distance = std::numeric_limits<double>::max();
-    for (int n = 0; n < count; ++n)
-      distance = std::min(distance, std::abs(m_mesh->nodeCoord(n, slice_axis_) - slice_value_));
-    distance += 1e-5 * (1 + std::abs(slice_value_));
-  }
-  for (int n = 0; n < count; ++n)
-    if (slice_axis_ < 0 || std::abs(m_mesh->nodeCoord(n, slice_axis_) - slice_value_) <= distance)
-      nodes.push_back(n);
+  const std::vector<int> nodes = snapshotNodes();
 
   std::ostringstream stem;
   stem << "snapshot_it_" << std::setw(6) << std::setfill('0') << timestep;
@@ -721,7 +693,6 @@ void SEMproxy::saveSnapshot(int timestep)
     std::ofstream out(path, std::ios::binary);
     tp1::writeFloat32(out, pressure);
     finish(out, path);
->>>>>>> 7efef1eaaeb88bb338b458a7c65d7a867b00cac3
   }
   if (snap_format_ != "bin") {
     const auto path = base.string() + ".csv";
@@ -744,50 +715,6 @@ void SEMproxy::saveSnapshot(int timestep)
   metrics_.snapshot_write_s += tp1::seconds(start);
 }
 
-// Binary snapshot: raw float32 pressure, one value per node, same node order
-// as the CSV. The coordinates do not change: coords.bin (x,y,z interleaved,
-// float32) is written once. When a slice is active the nodes may change from
-// one step to the next, so coords_it_XXXXXX.bin is written at every step.
-// Readable with numpy: np.fromfile(f, dtype=np.float32) (see io_utils.py).
-void SEMproxy::saveSnapshotBin(int timestep)
-{
-  std::filesystem::create_directories(snap_folder_);
-  const std::vector<int> nodes = snapshotNodes();
-
-  auto writeFloats = [](const std::string& name, const std::vector<float>& v) {
-    std::ofstream f(name, std::ios::binary);
-    if (!f) throw std::runtime_error("Impossible d'ouvrir " + name);
-    f.write(reinterpret_cast<const char*>(v.data()),
-            static_cast<std::streamsize>(v.size() * sizeof(float)));
-    if (!f) throw std::runtime_error("Erreur d'ecriture sur " + name);
-  };
-
-  // pressure
-  std::vector<float> p(nodes.size());
-  for (std::size_t k = 0; k < nodes.size(); ++k)
-    p[k] = static_cast<float>(pnGlobal(nodes[k], i2));
-  char name[256];
-  snprintf(name, sizeof(name), "%s/snapshot_it_%06d.bin",
-           snap_folder_.c_str(), timestep);
-  writeFloats(name, p);
-
-  // coordinates
-  const bool sliced = slice_axis_ >= 0;
-  if (sliced || !coords_written_)
-  {
-    std::vector<float> xyz(3 * nodes.size());
-    for (std::size_t k = 0; k < nodes.size(); ++k)
-      for (int d = 0; d < 3; ++d)
-        xyz[3 * k + d] = static_cast<float>(m_mesh->nodeCoord(nodes[k], d));
-    if (sliced)
-      snprintf(name, sizeof(name), "%s/coords_it_%06d.bin",
-               snap_folder_.c_str(), timestep);
-    else
-      snprintf(name, sizeof(name), "%s/coords.bin", snap_folder_.c_str());
-    writeFloats(name, xyz);
-    if (!sliced) coords_written_ = true;
-  }
-}
 void SEMproxy::saveSeismograms()
 {
   Kokkos::fence();
@@ -1244,7 +1171,7 @@ bool SEMproxy::runInSituProcessing(int step)
       if (compress_cfg_.gpu)
       {
         cmp_gpu::Timings tm;
-        if (!cmp_gpu::quantize_gpu(pnGlobal, i2, nbNodes, compress_cfg_.nbits,
+        if (!cmp_gpu::quantize_gpu(pnGlobal, i1, nbNodes, compress_cfg_.nbits,
                                    step, amaxFixed, buf, clipped, amaxUsed, tm))
           throw std::runtime_error("quantize_gpu a echoue");
         quantMs = tm.reduce_ms + tm.quant_ms;
@@ -1263,7 +1190,7 @@ bool SEMproxy::runInSituProcessing(int step)
         col = Kokkos::View<float*, Layout, Kokkos::HostSpace>("cpmCol", nbNodes);
         Kokkos::fence();
         const auto c0 = Clock::now();
-        Kokkos::deep_copy(col, Kokkos::subview(pnGlobal, Kokkos::ALL, i2));
+        Kokkos::deep_copy(col, Kokkos::subview(pnGlobal, Kokkos::ALL, i1));
         const auto c1 = Clock::now();
         if (!compress_cfg_.gpu)
         {

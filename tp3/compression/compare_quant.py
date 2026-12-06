@@ -15,7 +15,7 @@ import numpy as np
 
 def load(d):
     d = Path(d)
-    s = np.genfromtxt(d / "snapshots_stats.csv", delimiter=",", names=True)
+    s = np.atleast_1d(np.genfromtxt(d / "snapshots_stats.csv", delimiter=",", names=True))
     w = json.loads((d / "wavefront.json").read_text())
     return s, w
 

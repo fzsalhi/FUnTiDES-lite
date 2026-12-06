@@ -225,14 +225,10 @@ class SemProxyOptions
         cxxopts::value<int>(o.snap_time_interval))
         ("snap-folder", "Output folder for snapshots",
         cxxopts::value<std::string>(o.snap_folder))
-<<<<<<< HEAD
         ("snap-format", "Snapshot format: csv | bin | both",
         cxxopts::value<std::string>(o.snap_format)->default_value("csv"))
-=======
-        ("snap-format", "Snapshot format: csv|bin|both",
-        cxxopts::value<std::string>(o.snap_format))
-        ("sismo-format", "Seismogram format: csv|bin|both",
-        cxxopts::value<std::string>(o.sismo_format))
+        ("sismo-format", "Seismogram format: csv | bin | both",
+        cxxopts::value<std::string>(o.sismo_format)->default_value("csv"))
         ("metrics-file", "Write structured execution metrics to JSON",
         cxxopts::value<std::string>(o.metrics_file))
         ("io-sync", "Output completion: buffered|fsync",
@@ -241,7 +237,6 @@ class SemProxyOptions
         cxxopts::value<bool>(o.record_receivers))
         ("quiet", "Disable pressure diagnostics in the time loop",
         cxxopts::value<bool>(o.quiet))
->>>>>>> 7efef1eaaeb88bb338b458a7c65d7a867b00cac3
         ("stats-interval",
         "Number of time steps between two in-situ statistics (0 = disabled)",
         cxxopts::value<int>(o.stats_interval))
