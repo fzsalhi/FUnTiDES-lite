@@ -21,6 +21,11 @@ class SemProxyOptions
   std::string stats_file = "";
   // In-situ statistics mode: cpu | gpu | hostcopy
   std::string stats_mode = "cpu";
+  std::string sismo_stats_file;
+  int slice_interval = 0;
+  std::string slice_plane = "XY";
+  float slice_position = 1000.f;
+  std::string slice_folder = "tp2/data/slices";
   // TP3 in-situ processing: one option per part ("none" = disabled)
   std::string insitu_viz = "none";       // part 1: in-situ visualization
   std::string insitu_compress = "none";  // part 2: compression
@@ -55,16 +60,29 @@ class SemProxyOptions
   bool is_snapshots = false;
   int snap_time_interval = 50;
   std::string snap_folder = "../data";
-  std::string snap_format = "csv";  // csv | bin | both
+  std::string snap_format = "csv";  // csv | bin | both (legacy default preserved)
+  std::string sismo_format = "csv";
+  std::string metrics_file;
+  std::string io_sync = "buffered";  // buffered | fsync
+  bool record_receivers = true;
+  bool quiet = false;
   std::string visu_plane = "XY";
   float visu_position = 0.5f;
   int visu_width = 256;
   int visu_height = 256;
   std::string visu_format = "both";
   int visu_interval = 50;
-  std::string visu_folder = "tp3_images";
+  std::string visu_folder = "tp3/data/images";
   float visu_scale = 0.0f;
   bool visu_fsync = false;
+  std::string visu_backend = "cpu";
+  std::string visu_normalization = "local";
+  int visu_window = 8;
+  std::string insitu_maps = "none";
+  std::string maps_folder = "tp3/data/maps";
+  float maps_threshold = 0.01f;
+  int maps_reference_interval = 0;
+  bool maps_images = true;
   void validate() const
 {
   if (order < 1)
@@ -76,8 +94,42 @@ class SemProxyOptions
   if (lx <= 0 || ly <= 0 || lz <= 0)
     throw std::runtime_error("lx/ly/lz must be > 0");
 
+  if (!std::isfinite(dt) || dt <= 0 || !std::isfinite(timemax) || timemax <= 0)
+    throw std::runtime_error("dt and timemax must be finite and > 0");
+  for (const auto& format : {snap_format, sismo_format})
+    if (format != "csv" && format != "bin" && format != "both")
+      throw std::runtime_error("output format must be csv|bin|both");
+  if (io_sync != "buffered" && io_sync != "fsync")
+    throw std::runtime_error("io-sync must be buffered|fsync");
+  if (!record_receivers && (!sismo_file.empty() || !fft_file.empty()))
+    throw std::runtime_error("receiver outputs/statistics require --record-receivers=true");
+  if (is_snapshots && snap_folder.empty())
+    throw std::runtime_error("snap-folder must not be empty");
+
   if (is_snapshots && snap_time_interval <= 0)
     throw std::runtime_error("snap-time-interval must be > 0");
+  if (stats_interval < 0 || slice_interval < 0)
+    throw std::runtime_error("stats-interval and slice-interval must be >= 0");
+  if (!record_receivers && !sismo_stats_file.empty())
+    throw std::runtime_error("sismo-stats-file requires record-receivers");
+  if (slice_plane != "XY" && slice_plane != "XZ" && slice_plane != "YZ")
+    throw std::runtime_error("slice-plane must be XY|XZ|YZ");
+  if (!std::isfinite(slice_position) || slice_position < 0 ||
+      slice_position > (slice_plane == "XY" ? lz : slice_plane == "XZ" ? ly : lx))
+    throw std::runtime_error("slice-position must be inside the domain");
+  if (insitu_maps != "none" && insitu_maps != "all" && insitu_maps != "amplitude" &&
+      insitu_maps != "arrival" && insitu_maps != "energy")
+    throw std::runtime_error("insitu-maps must be none|amplitude|arrival|energy|all");
+  if (!std::isfinite(maps_threshold) || maps_threshold <= 0 || maps_reference_interval < 0)
+    throw std::runtime_error("maps-threshold must be positive and maps-reference-interval nonnegative");
+  if (visu_backend != "cpu" && visu_backend != "gpu")
+    throw std::runtime_error("visu-backend must be cpu|gpu");
+  if (visu_normalization != "local" && visu_normalization != "fixed" && visu_normalization != "running")
+    throw std::runtime_error("visu-normalization must be local|fixed|running");
+  if (visu_window < 1 || (visu_normalization == "fixed" && visu_scale <= 0))
+    throw std::runtime_error("Invalid normalization window or fixed scale");
+  if (insitu_maps != "none" && maps_folder.empty())
+    throw std::runtime_error("maps-folder must not be empty");
 
   CompressConfig cc;
   std::string err;
@@ -94,7 +146,7 @@ class SemProxyOptions
   if (cc.enabled && !is_snapshots)
     throw std::runtime_error("insitu-compress requires --is-snapshots");
 
-  if (insitu_viz == "ppm")
+  if (insitu_viz == "ppm" || (insitu_maps != "none" && maps_images))
   {
     if (mesh != "cartesian")
       throw std::runtime_error("PPM visualization requires cartesian mesh");
@@ -167,14 +219,29 @@ class SemProxyOptions
         cxxopts::value<std::string>(o.rcv_file))(
         "sismo-file", "Output CSV file for the sismos (default sismos.csv)",
         cxxopts::value<std::string>(o.sismo_file))(
-        "is-snapshots", "Save pressure snapshots (binary)",
+        "is-snapshots", "Save pressure snapshots",
         cxxopts::value<bool>(o.is_snapshots))(
         "snap-time-interval", "Number of time steps between two snapshots",
         cxxopts::value<int>(o.snap_time_interval))
         ("snap-folder", "Output folder for snapshots",
         cxxopts::value<std::string>(o.snap_folder))
+<<<<<<< HEAD
         ("snap-format", "Snapshot format: csv | bin | both",
         cxxopts::value<std::string>(o.snap_format)->default_value("csv"))
+=======
+        ("snap-format", "Snapshot format: csv|bin|both",
+        cxxopts::value<std::string>(o.snap_format))
+        ("sismo-format", "Seismogram format: csv|bin|both",
+        cxxopts::value<std::string>(o.sismo_format))
+        ("metrics-file", "Write structured execution metrics to JSON",
+        cxxopts::value<std::string>(o.metrics_file))
+        ("io-sync", "Output completion: buffered|fsync",
+        cxxopts::value<std::string>(o.io_sync))
+        ("record-receivers", "Sample receivers at every time step",
+        cxxopts::value<bool>(o.record_receivers))
+        ("quiet", "Disable pressure diagnostics in the time loop",
+        cxxopts::value<bool>(o.quiet))
+>>>>>>> 7efef1eaaeb88bb338b458a7c65d7a867b00cac3
         ("stats-interval",
         "Number of time steps between two in-situ statistics (0 = disabled)",
         cxxopts::value<int>(o.stats_interval))
@@ -184,6 +251,16 @@ class SemProxyOptions
         ("stats-mode",
         "In-situ stats mode: cpu|gpu|hostcopy (default cpu)",
         cxxopts::value<std::string>(o.stats_mode))
+        ("sismo-stats-file", "Streaming receiver statistics CSV",
+        cxxopts::value<std::string>(o.sismo_stats_file))
+        ("slice-interval", "Time steps between binary slices (0 = disabled)",
+        cxxopts::value<int>(o.slice_interval))
+        ("slice-plane", "Slice plane: XY|XZ|YZ",
+        cxxopts::value<std::string>(o.slice_plane))
+        ("slice-position", "Requested slice coordinate in meters (nearest nodal plane)",
+        cxxopts::value<float>(o.slice_position))
+        ("slice-folder", "Binary slice output folder",
+        cxxopts::value<std::string>(o.slice_folder))
         ("fft-file",
         "Output CSV file for the in-situ cuFFT spectra",
         cxxopts::value<std::string>(o.fft_file))
@@ -226,6 +303,14 @@ class SemProxyOptions
     ("visu-scale", "Fixed symmetric pressure scale (0 = automatic)",
         cxxopts::value<float>(o.visu_scale))
     ("visu-fsync", "Force fsync on each PPM output",
-        cxxopts::value<bool>(o.visu_fsync));
+        cxxopts::value<bool>(o.visu_fsync))
+    ("visu-backend", "Image computation: cpu|gpu", cxxopts::value<std::string>(o.visu_backend))
+    ("visu-normalization", "Pressure normalization: local|fixed|running", cxxopts::value<std::string>(o.visu_normalization))
+    ("visu-window", "Number of images in the running maximum window", cxxopts::value<int>(o.visu_window))
+    ("insitu-maps", "Accumulated maps: none|amplitude|arrival|energy|all", cxxopts::value<std::string>(o.insitu_maps))
+    ("maps-folder", "Map output folder", cxxopts::value<std::string>(o.maps_folder))
+    ("maps-threshold", "Absolute pressure threshold for first arrival", cxxopts::value<float>(o.maps_threshold))
+    ("maps-reference-interval", "Snapshot sampling interval for map comparison (0 disables)", cxxopts::value<int>(o.maps_reference_interval))
+    ("maps-images", "Write final map slices as P6 images", cxxopts::value<bool>(o.maps_images));
     }
 };

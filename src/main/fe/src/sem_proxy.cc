@@ -27,13 +27,64 @@
 #include <cmath>
 #include <algorithm>
 #include <numeric>
-#ifdef SEMPROXY_ENABLE_CUFFT
-void computeSismoFFTcuFFT(const std::vector<float>& signals,
-                          int nReceivers,
-                          int nSamples,
-                          float dt,
-                          const std::string& fftFile);
-#endif
+
+#include <algorithm>
+#include <cstring>
+#include <iomanip>
+#include <sstream>
+#include <stdexcept>
+#include <system_error>
+#include <cerrno>
+#include <fcntl.h>
+#include <unistd.h>
+
+namespace tp1 {
+std::string jsonString(const std::string& value) {
+  std::ostringstream out;
+  out << '"';
+  for (unsigned char c : value) {
+    if (c == '"' || c == '\\') out << '\\' << c;
+    else if (c < 32) out << "\\u" << std::hex << std::setw(4)
+                         << std::setfill('0') << static_cast<int>(c) << std::dec;
+    else out << c;
+  }
+  out << '"';
+  return out.str();
+}
+
+std::uintmax_t finish(std::ofstream& stream, const std::filesystem::path& path,
+                     bool durable, double& fsync_s) {
+  stream.close();
+  if (!stream) throw std::runtime_error("Output failed: " + path.string());
+  if (durable) {
+    const auto start = Clock::now();
+    const int fd = ::open(path.c_str(), O_RDONLY);
+    if (fd < 0) throw std::system_error(errno, std::generic_category(), path.string());
+    const int result = ::fsync(fd);
+    const int saved_errno = errno;
+    const int close_result = ::close(fd);
+    if (result != 0) throw std::system_error(saved_errno, std::generic_category(), "fsync");
+    if (close_result != 0) throw std::system_error(errno, std::generic_category(), "close");
+    fsync_s += seconds(start);
+  }
+  return std::filesystem::file_size(path);
+}
+
+void writeFloat32(std::ofstream& stream, const std::vector<float>& values) {
+  static_assert(sizeof(float) == 4, "TP1 binary format requires IEEE float32");
+  const std::uint16_t endian = 1;
+  if (*reinterpret_cast<const unsigned char*>(&endian) == 1) {
+    stream.write(reinterpret_cast<const char*>(values.data()), values.size() * 4);
+  } else {
+    for (float value : values) {
+      char bytes[4];
+      std::memcpy(bytes, &value, 4);
+      std::reverse(bytes, bytes + 4);
+      stream.write(bytes, 4);
+    }
+  }
+}
+}  // namespace tp1
 
 using namespace SourceAndReceiverUtils;
 SEMproxy::SEMproxy(const SemProxyOptions& opt)
@@ -63,16 +114,34 @@ SEMproxy::SEMproxy(const SemProxyOptions& opt)
     rcv_coords_.push_back(rcv_coord_);  // pas de fichier : ancien recepteur unique
   else
     rcv_coords_ = readReceivers(opt.rcv_file);
+  for (const auto& receiver : rcv_coords_)
+    for (int d = 0; d < 3; ++d)
+      if (!std::isfinite(receiver[d]) || receiver[d] < 0 || receiver[d] > domain_size_[d])
+        throw std::runtime_error("Receiver coordinates must be finite and inside the domain");
   sismo_file_ = opt.sismo_file;
   fft_file_ = opt.fft_file;
+#ifndef SEMPROXY_ENABLE_CUFFT
+  if (!fft_file_.empty())
+    throw std::runtime_error("--fft-file requires a build with SEMPROXY_ENABLE_CUFFT=ON");
+#endif
   stats_interval_ = opt.stats_interval;
+  stats_file_ = opt.stats_file;
+  sismo_stats_file_ = opt.sismo_stats_file;
+  receiver_stats_enabled_ = opt.record_receivers && (stats_interval_ > 0 || !sismo_stats_file_.empty());
+  keep_receiver_traces_ = !opt.sismo_file.empty() || !opt.fft_file.empty() || opt.insitu_compress != "none";
+  slice_interval_ = opt.slice_interval;
+  slice_plane_ = opt.slice_plane;
+  slice_folder_ = opt.slice_folder;
+  slice_requested_ = opt.slice_position;
     if (!opt.stats_file.empty())
   {
+    const std::filesystem::path statsPath(opt.stats_file);
+    if (!statsPath.parent_path().empty()) std::filesystem::create_directories(statsPath.parent_path());
     stats_out_.open(opt.stats_file);
     if (!stats_out_)
       throw std::runtime_error("Cannot open stats file: " + opt.stats_file);
     stats_out_ << std::setprecision(9);
-    stats_out_ << "step,min,max,mean,variance,time_ms,mode,copy_ms,compute_ms,bytes\n";
+    stats_out_ << "step,min,max,mean,variance,time_ms,mode,copy_ms,compute_ms,bytes,time_s,count\n";
   }
   
   stats_mode_ = opt.stats_mode;
@@ -137,13 +206,24 @@ SEMproxy::SEMproxy(const SemProxyOptions& opt)
   visu_interval_ = opt.visu_interval;
   visu_folder_ = opt.visu_folder;
   visu_scale_ = opt.visu_scale;
-  visu_fsync_ = opt.visu_fsync;
+  visu_fsync_ = opt.visu_fsync || opt.io_sync == "fsync";
+  visu_backend_ = opt.visu_backend;
+  visu_normalization_ = opt.visu_normalization;
+  visu_window_ = opt.visu_window;
+  maps_folder_ = opt.maps_folder;
+  maps_images_ = opt.maps_images;
 
   if (insitu_viz_ != "none" && insitu_viz_ != "ppm")
       throw std::runtime_error("Unknown visualization mode: " + insitu_viz_);
   // one streaming accumulator per receiver (rcv_coords_ is already filled here)
-  if (stats_interval_ > 0)
-    sismo_stats_.assign(rcv_coords_.size(), StreamStats());
+  if (receiver_stats_enabled_) {
+    receiver_stats_device_ = decltype(receiver_stats_device_)("receiverStats", rcv_coords_.size());
+    Kokkos::deep_copy(receiver_stats_device_, StreamStats{});
+  }
+  if (stats_interval_ > 0) {
+    pressure_stats_device_ = decltype(pressure_stats_device_)("pressureStats");
+    pressure_stats_host_ = decltype(pressure_stats_host_)("pressureStatsHost");
+  }
 
   std::cout << "Number of receivers is " << rcv_coords_.size() << std::endl;
   bool isModelOnNodes = opt.isModelOnNodes;
@@ -151,6 +231,12 @@ SEMproxy::SEMproxy(const SemProxyOptions& opt)
   is_snapshots_ = opt.is_snapshots;
   snap_time_interval_ = opt.snap_time_interval;
   snap_folder_ = opt.snap_folder;
+  snap_format_ = opt.snap_format;
+  sismo_format_ = opt.sismo_format;
+  metrics_file_ = opt.metrics_file;
+  durable_outputs_ = opt.io_sync == "fsync";
+  record_receivers_ = opt.record_receivers;
+  quiet_ = opt.quiet;
   cout << boolalpha;
   bool isElastic = isElastic_;
   const SolverFactory::methodType methodType = getMethod(opt.method);
@@ -204,20 +290,25 @@ SEMproxy::SEMproxy(const SemProxyOptions& opt)
   {
     throw std::runtime_error("Incorrect mesh type (SEMproxy ctor.)");
   }
-  if (insitu_viz_ == "ppm")
+  if (insitu_viz_ == "ppm" || (opt.insitu_maps != "none" && opt.maps_images))
   {
-      std::filesystem::create_directories(visu_folder_);
+      const auto setupStart=tp1::Clock::now();
+      if (insitu_viz_ == "ppm") std::filesystem::create_directories(visu_folder_);
 
-      visu_slice_ = std::make_unique<TP3SliceCPU>(
+      visu_slice_ = std::make_unique<TP3Slice>(
           *m_mesh,
           nb_elements_,
           domain_size_,
           visu_plane_,
           visu_position_,
           visu_width_,
-          visu_height_
+          visu_height_, visu_backend_, visu_normalization_, visu_window_
       );
+      Kokkos::fence();
+      metrics_.ppm_setup_s=tp1::seconds(setupStart);
   }
+  if (opt.insitu_maps != "none")
+      maps_=std::make_unique<TP3Maps>(m_mesh->getNumberOfNodes(),opt.insitu_maps,opt.maps_threshold,opt.maps_reference_interval);
   // time parameters
   if (opt.autodt)
   {
@@ -229,12 +320,31 @@ SEMproxy::SEMproxy(const SemProxyOptions& opt)
     dt_ = opt.dt;
   }
   timemax_ = opt.timemax;
+  if (!std::isfinite(dt_) || dt_ <= 0 || double(timemax_) / dt_ > std::numeric_limits<int>::max())
+    throw std::runtime_error("Invalid time step or too many time steps");
   num_sample_ = timemax_ / dt_;
+  if (num_sample_ < 1)
+    throw std::runtime_error("timemax must cover at least one time step");
   m_solver = SolverFactory::createSolver(methodType, implemType, meshType,
                                          modelLocation, physicType, order);
   m_solver->computeFEInit(*m_mesh, sponge_size, opt.surface_sponge,
                           opt.taper_delta);
   initFiniteElem();
+  if (stats_interval_ > 0 && stats_mode_ == "hostcopy")
+    stats_host_column_ = decltype(stats_host_column_)("statsHostColumn", m_mesh->getNumberOfNodes());
+  if (slice_interval_ > 0) initSlice();
+  // Precompute the interpolation stencil on the host. Sampling itself runs in
+  // the execution space so CUDA does not migrate the field to the CPU at every step.
+  const int points = m_mesh->getNumberOfPointsPerElement();
+  receiver_nodes_ = allocateArray2D<arrayInt>(rcv_coords_.size(), points, "receiverNodes");
+  for (std::size_t r = 0; r < rcv_coords_.size(); ++r)
+    for (int k = 0; k <= order; ++k)
+      for (int j = 0; j <= order; ++j)
+        for (int i = 0; i <= order; ++i) {
+          const int q = i + j * (order + 1) + k * (order + 1) * (order + 1);
+          receiver_nodes_(r, q) = m_mesh->globalNodeIndex(rhsElementRcv[r], i, j, k);
+        }
+  Kokkos::fence();
   std::cout << "Number of node is " << m_mesh->getNumberOfNodes() << std::endl;
   std::cout << "Number of element is " << m_mesh->getNumberOfElements()
             << std::endl;
@@ -248,182 +358,107 @@ SEMproxy::SEMproxy(const SemProxyOptions& opt)
   std::cout << "Time step is " << dt_ << "s" << std::endl;
   std::cout << "Simulated time is " << timemax_ << "s" << std::endl;
 }
+void SEMproxy::sampleReceivers(int timestep)
+{
+  auto pressure = pnGlobal;
+  auto nodes = receiver_nodes_;
+  auto weights = rhsWeightsRcv;
+  auto traces = pnAtReceiver;
+  const int column = i1;  // updatePressureField writes the new solution here
+  const int target = keep_receiver_traces_ ? timestep : 0;
+  const int points = m_mesh->getNumberOfPointsPerElement();
+  Kokkos::parallel_for("sample_receivers", rcv_coords_.size(), KOKKOS_LAMBDA(int r) {
+    float value = 0;
+    for (int q = 0; q < points; ++q)
+      value += pressure(nodes(r, q), column) * weights(r, q);
+    traces(r, target) = value;
+  });
+}
+
 void SEMproxy::run()
 {
-  time_point<system_clock> startComputeTime, startOutputTime, startSaveTime,
-      totalComputeTime, totalOutputTime, totalSaveTime;
-  SEMsolverDataAcoustic solverData(i1, i2, myRHSTerm, pnGlobal, rhsElement,
-                                   rhsWeights);
-  for (int indexTimeSample = 0; indexTimeSample < num_sample_;
-       indexTimeSample++)
+  Kokkos::fence();
+  const auto runStart = tp1::Clock::now();
+  SEMsolverDataAcoustic solverData(i1, i2, myRHSTerm, pnGlobal, rhsElement, rhsWeights);
+  for (int step = 0; step < num_sample_; ++step)
   {
-    startComputeTime = system_clock::now();
-    m_solver->computeOneStep(dt_, indexTimeSample, solverData);
-    totalComputeTime += system_clock::now() - startComputeTime;
-    startOutputTime = system_clock::now();
-    if (indexTimeSample % 50 == 0)
-    {
-      m_solver->outputSolutionValues(indexTimeSample, i1, rhsElement[0],
-                                     pnGlobal, "pnGlobal");
-    }
-    // Save pressure at each receiver
-    const int order = m_mesh->getOrder();
-    // sismos : meme calcul qu'avant, repete pour chaque recepteur r
-    for (int r = 0; r < (int)rcv_coords_.size(); r++)
-    {
-      float varnp1 = 0.0;
-      for (int i = 0; i < order + 1; i++)
-      {
-        for (int j = 0; j < order + 1; j++)
-        {
-          for (int k = 0; k < order + 1; k++)
-          {
-            // noeud (i,j,k) de la maille du recepteur r
-            int nodeIdx = m_mesh->globalNodeIndex(rhsElementRcv[r], i, j, k);
-            int globalNodeOnElement =
-                i + j * (order + 1) + k * (order + 1) * (order + 1);
-            // pression du noeud x poids d'interpolation du recepteur r
-            varnp1 += pnGlobal(nodeIdx, i2) *
-                      rhsWeightsRcv(r, globalNodeOnElement);
-          }
-        }
-      }
-      // row r = seismogram of receiver r, column = time step
-      pnAtReceiver(r, indexTimeSample) = varnp1;
-      // update at every time step: the statistics must cover the whole signal
-      if (stats_interval_ > 0) sismo_stats_[r].add(varnp1);
-    }
+    const auto computeStart = tp1::Clock::now();
+    m_solver->computeOneStep(dt_, step, solverData);
+    Kokkos::fence();  // account for device work in the compute stage
+    metrics_.compute_s += tp1::seconds(computeStart);
+    metrics_.completed_steps = step + 1;
 
-          
-      if (is_snapshots_ && indexTimeSample % snap_time_interval_ == 0)         
-    {
-      startSaveTime = system_clock::now();
-     if (!compress_no_csv_) saveSnapshot(indexTimeSample);
-      totalSaveTime += system_clock::now() - startSaveTime;
+    if (record_receivers_) {
+      const auto sampleStart = tp1::Clock::now();
+      sampleReceivers(step);
+      Kokkos::fence();
+      metrics_.receiver_sample_s += tp1::seconds(sampleStart);
     }
-    // statistiques in situ : apres computeOneStep, i1 contient le champ le plus recent
-    if (stats_interval_ > 0 && indexTimeSample % stats_interval_ == 0)
-      {
-       if (stats_mode_ == "gpu")
-        computePressureStatistics(i1, indexTimeSample);
-      else if (stats_mode_ == "hostcopy")
-        computePressureStatisticsHostCopy(i1, indexTimeSample);
-      else
-        computePressureStatisticsCPU(i1, indexTimeSample);
-     }
-     // TP3: single entry point of the in-situ processing. At this point,
-    // column i1 holds the newest field. A false return means a clean stop.
-    if (!runInSituProcessing(indexTimeSample)) break;
+    const auto otherStart = tp1::Clock::now();
+    if (!quiet_ && step % 50 == 0)
+      m_solver->outputSolutionValues(step, i1, rhsElement[0], pnGlobal, "pnGlobal");
+    if (receiver_stats_enabled_) {
+      const auto statsStart = tp1::Clock::now();
+      updateReceiverStatistics(step);
+      Kokkos::fence();
+      metrics_.sismo_stats_s += tp1::seconds(statsStart);
+    }
+    metrics_.other_processing_s += tp1::seconds(otherStart);
+
+    if (is_snapshots_ && step % snap_time_interval_ == 0 && !compress_no_csv_)
+      saveSnapshot(step);
+
+    if (slice_interval_ > 0 && step % slice_interval_ == 0) saveSlice(step);
+    const auto processingStart = tp1::Clock::now();
+    if (stats_interval_ > 0 && step % stats_interval_ == 0) {
+      if (stats_mode_ == "gpu") computePressureStatistics(i1, step);
+      else if (stats_mode_ == "hostcopy") computePressureStatisticsHostCopy(i1, step);
+      else computePressureStatisticsCPU(i1, step);
+    }
+    const bool keepRunning = runInSituProcessing(step);
+    Kokkos::fence();
+    metrics_.other_processing_s += tp1::seconds(processingStart);
+    if (!keepRunning) break;
     swap(i1, i2);
-    auto tmp = solverData.m_i1;
-    solverData.m_i1 = solverData.m_i2;
-    solverData.m_i2 = tmp;
-    totalOutputTime += system_clock::now() - startOutputTime;
+    std::swap(solverData.m_i1, solverData.m_i2);
   }
-  #ifdef SEMPROXY_ENABLE_CUFFT
-  if (!fft_file_.empty())
-  {
-    const int nReceivers =
-        static_cast<int>(rcv_coords_.size());
-
-    std::vector<float> signals(
-        static_cast<std::size_t>(nReceivers) *
-        static_cast<std::size_t>(num_sample_));
-
-    for (int r = 0; r < nReceivers; ++r)
-    {
-      for (int t = 0; t < num_sample_; ++t)
-      {
-        signals[
-            static_cast<std::size_t>(r) * num_sample_ + t] =
-            pnAtReceiver(r, t);
-      }
-    }
-
-    computeSismoFFTcuFFT(
-        signals,
-        nReceivers,
-        num_sample_,
-        dt_,
-        fft_file_);
+#ifdef SEMPROXY_ENABLE_CUFFT
+  if (!fft_file_.empty()) {
+    metrics_.fft = computeSismoFFTcuFFT(pnAtReceiver, rcv_coords_.size(),
+        metrics_.completed_steps, dt_, fft_file_, durable_outputs_);
+    metrics_.fsync_s += metrics_.fft.fsync_s;
   }
-  #endif
-  float kerneltime_ms = time_point_cast<microseconds>(totalComputeTime)
-                            .time_since_epoch()
-                            .count();
-  float outputtime_ms =
-      time_point_cast<microseconds>(totalOutputTime).time_since_epoch().count();
-  cout << "------------------------------------------------ " << endl;
-  cout << "\n---- Elapsed Kernel Time : " << kerneltime_ms / 1E6 << " seconds."
-       << endl;
-  cout << "---- Elapsed Output Time : " << outputtime_ms / 1E6 << " seconds."
-       << endl;    
-  
-  
+#endif
+  if (maps_) {
+    std::vector<float> coordinates(std::size_t(m_mesh->getNumberOfNodes())*3);
+    for(int n=0;n<m_mesh->getNumberOfNodes();++n)
+      for(int d=0;d<3;++d) coordinates[3*n+d]=m_mesh->nodeCoord(n,d);
+    maps_->save(maps_folder_,coordinates,metrics_.completed_steps,dt_,durable_outputs_,maps_images_?visu_slice_.get():nullptr);
+    metrics_.fsync_s+=maps_->metrics().fsync_s;
+  }
   if (insitu_compress_ != "none") compressSeismograms();
   if (insitu_extra_ == "steering")
-  {
-    const double avgUs =
-        steer_reads_ > 0 ? 1000.0 * steer_total_ms_ / steer_reads_ : 0.0;
-    cout << "---- Steering : " << steer_reads_ << " reads (every "
-         << steer_interval_ << " steps), total " << steer_total_ms_
-         << " ms, average " << avgUs << " us per read." << endl;
+    cout << "---- Steering : " << steer_reads_ << " reads, total "
+         << steer_total_ms_ << " ms." << endl;
+  if (receiver_stats_enabled_) saveReceiverStatistics();
+  if (stats_out_.is_open()) {
+    const auto statsWrite = tp1::Clock::now();
+    metrics_.stats_bytes = tp1::finish(stats_out_, stats_file_, durable_outputs_, metrics_.fsync_s);
+    metrics_.stats_write_s += tp1::seconds(statsWrite);
   }
-
-    // final in-situ statistics of each seismogram
-  if (stats_interval_ > 0)
-    for (size_t r = 0; r < sismo_stats_.size(); r++)
-      cout << "[In-situ sismo] rcv=" << r << " n=" << sismo_stats_[r].n
-           << " min=" << sismo_stats_[r].minVal
-           << " max=" << sismo_stats_[r].maxVal
-           << " moyenne=" << sismo_stats_[r].mean
-           << " variance=" << sismo_stats_[r].variance() << endl;
-    cout << "---- Elapsed Stats Time : " << stats_total_ms_ / 1E3
-         << " seconds (" << stats_count_ << " calls)." << endl;
-    
-  cout << "------------------------------------------------ " << endl;
-  // Save all receiver seismograms to CSV
-  if (!sismo_file_.empty())
-  {
-    startSaveTime = system_clock::now();
-    bool sismoSaved = false;
-    {
-      std::ofstream sismoFile(sismo_file_);
-      if (!sismoFile)
-      {
-        std::cerr << "Error: cannot open sismo file: "
-                  << sismo_file_ << std::endl;
-      }
-      else
-      {
-        sismoFile << "time";
-        for (int r = 0; r < (int)rcv_coords_.size(); r++)
-        {
-          sismoFile << ",receiver_" << r;
-        }
-        sismoFile << '\n';
-        sismoFile << std::setprecision(9);
-        for (int t = 0; t < num_sample_; t++)
-        {
-          sismoFile << t * dt_;
-          for (int r = 0; r < (int)rcv_coords_.size(); r++)
-          {
-            sismoFile << "," << pnAtReceiver(r, t);
-          }
-          sismoFile << '\n';
-        }
-        sismoSaved = true;
-      }
-    }
-    totalSaveTime += system_clock::now() - startSaveTime;
-    if (sismoSaved)
-      std::cout << "Seismograms saved to " << sismo_file_ << std::endl;
-  }
-  float savetime_ms =
-      time_point_cast<microseconds>(totalSaveTime).time_since_epoch().count();
-  cout << "---- Elapsed Save Time : " << savetime_ms / 1E6 << " seconds."
-       << endl;
+  cout << "---- Elapsed Stats Time : " << stats_total_ms_ / 1E3
+       << " seconds (" << stats_count_ << " calls)." << endl;
+  if (!sismo_file_.empty()) saveSeismograms();
+  Kokkos::fence();
+  metrics_.run_s = tp1::seconds(runStart);
+  cout << "---- Elapsed Kernel Time : " << metrics_.compute_s << " seconds." << endl;
+  cout << "---- Elapsed Output Time : "
+       << metrics_.receiver_sample_s + metrics_.snapshot_write_s + metrics_.other_processing_s
+       << " seconds." << endl;
+  cout << "---- Elapsed Save Time : " << metrics_.snapshot_write_s + metrics_.sismo_write_s
+       << " seconds." << endl;
 }
+
 // Initialize arrays
 void SEMproxy::init_arrays()
 {
@@ -435,7 +470,7 @@ void SEMproxy::init_arrays()
   pnGlobal =
       allocateArray2D<arrayReal>(m_mesh->getNumberOfNodes(), 2, "pnGlobal");
   const int nRcv = rcv_coords_.size();
-  pnAtReceiver = allocateArray2D<arrayReal>(nRcv, num_sample_, "pnAtReceiver");
+  pnAtReceiver = allocateArray2D<arrayReal>(nRcv, keep_receiver_traces_ ? num_sample_ : 1, "pnAtReceiver");
   // Receiver
   rhsElementRcv = allocateVector<vectorInt>(nRcv, "rhsElementRcv");
   rhsWeightsRcv = allocateArray2D<arrayReal>(
@@ -452,9 +487,9 @@ void SEMproxy::init_source()
   int ex = nb_elements_[0];
   int ey = nb_elements_[1];
   int ez = nb_elements_[2];
-  int lx = domain_size_[0];
-  int ly = domain_size_[1];
-  int lz = domain_size_[2];
+  float lx = domain_size_[0];
+  float ly = domain_size_[1];
+  float lz = domain_size_[2];
   // Get source element index
   int source_index = floor((src_coord_[0] * ex) / lx) +
                      floor((src_coord_[1] * ey) / ly) * ex +
@@ -520,9 +555,9 @@ void SEMproxy::init_source()
   for (int r = 0; r < (int)rcv_coords_.size(); r++)
   {
     // 1. maille qui contient le recepteur r
-    int receiver_index = floor((rcv_coords_[r][0] * ex) / lx) +
-                         floor((rcv_coords_[r][1] * ey) / ly) * ex +
-                         floor((rcv_coords_[r][2] * ez) / lz) * ey * ex;
+    int receiver_index = std::min(ex - 1, int(floor((rcv_coords_[r][0] * ex) / lx))) +
+                         std::min(ey - 1, int(floor((rcv_coords_[r][1] * ey) / ly))) * ex +
+                         std::min(ez - 1, int(floor((rcv_coords_[r][2] * ez) / lz))) * ey * ex;
     rhsElementRcv[r] = receiver_index;
     cout << "Receiver " << r << " is in element " << receiver_index << endl;
     // 2. coordonnees des 8 coins de cette maille
@@ -593,6 +628,7 @@ float SEMproxy::find_cfl_dt(float cfl_factor)
   float dt = cfl_factor * min_spacing / (sqrtDim3 * v_max);
   return dt;
 }
+<<<<<<< HEAD
 // Nodes written in a snapshot. Steering: when a slice plane is active, keep
 // only the nodes of the plane closest to the requested position. All the nodes
 // of one plane share the same coordinate up to rounding, hence the small
@@ -638,9 +674,74 @@ void SEMproxy::saveSnapshot(int timestep)
          << m_mesh->nodeCoord(n, 1) << ','
          << m_mesh->nodeCoord(n, 2) << ','
          << pnGlobal(n, i2) << '\n';
+=======
+namespace fs = std::filesystem;
+
+void SEMproxy::saveSnapshot(int timestep)
+{
+  Kokkos::fence();
+  const auto start = tp1::Clock::now();
+  fs::create_directories(snap_folder_);
+  const int count = m_mesh->getNumberOfNodes();
+  std::vector<int> nodes;
+  nodes.reserve(count);
+  double distance = 0;
+  if (slice_axis_ >= 0) {
+    distance = std::numeric_limits<double>::max();
+    for (int n = 0; n < count; ++n)
+      distance = std::min(distance, std::abs(m_mesh->nodeCoord(n, slice_axis_) - slice_value_));
+    distance += 1e-5 * (1 + std::abs(slice_value_));
   }
-  if (!file)
-    throw std::runtime_error("Erreur pendant l'ecriture du snapshot CSV.");
+  for (int n = 0; n < count; ++n)
+    if (slice_axis_ < 0 || std::abs(m_mesh->nodeCoord(n, slice_axis_) - slice_value_) <= distance)
+      nodes.push_back(n);
+
+  std::ostringstream stem;
+  stem << "snapshot_it_" << std::setw(6) << std::setfill('0') << timestep;
+  const fs::path base = fs::path(snap_folder_) / stem.str();
+  auto finish = [&](std::ofstream& out, const fs::path& path) {
+    metrics_.snapshot_bytes += tp1::finish(out, path, durable_outputs_, metrics_.fsync_s);
+  };
+  std::string coordsName;
+  if (snap_format_ != "csv") {
+    coordsName = slice_axis_ >= 0 ? "coords_" + stem.str() + ".bin" : "coords.bin";
+    if (slice_axis_ >= 0 || !coords_written_) {
+      std::vector<float> coords(nodes.size() * 3);
+      for (std::size_t k = 0; k < nodes.size(); ++k)
+        for (int d = 0; d < 3; ++d) coords[k * 3 + d] = m_mesh->nodeCoord(nodes[k], d);
+      const auto path = fs::path(snap_folder_) / coordsName;
+      std::ofstream out(path, std::ios::binary);
+      tp1::writeFloat32(out, coords);
+      finish(out, path);
+      if (slice_axis_ < 0) coords_written_ = true;
+    }
+    std::vector<float> pressure(nodes.size());
+    for (std::size_t k = 0; k < nodes.size(); ++k) pressure[k] = pnGlobal(nodes[k], i1);
+    const auto path = base.string() + ".bin";
+    std::ofstream out(path, std::ios::binary);
+    tp1::writeFloat32(out, pressure);
+    finish(out, path);
+>>>>>>> 7efef1eaaeb88bb338b458a7c65d7a867b00cac3
+  }
+  if (snap_format_ != "bin") {
+    const auto path = base.string() + ".csv";
+    std::ofstream out(path);
+    out << "x,y,z,pressure\n" << std::setprecision(std::numeric_limits<float>::max_digits10);
+    for (int n : nodes)
+      out << m_mesh->nodeCoord(n, 0) << ',' << m_mesh->nodeCoord(n, 1) << ','
+          << m_mesh->nodeCoord(n, 2) << ',' << pnGlobal(n, i1) << '\n';
+    finish(out, path);
+  }
+  const auto path = base.string() + ".json";
+  std::ofstream meta(path);
+  meta << std::setprecision(17)
+       << "{\"schema\":\"funtides.snapshot.v1\",\"dtype\":\"<f4\",\"count\":" << nodes.size()
+       << ",\"step\":" << timestep << ",\"time_s\":" << (timestep + 1) * double(dt_)
+       << ",\"dt_s\":" << dt_ << ",\"pressure_column\":\"new\",\"coordinates\":"
+       << tp1::jsonString(coordsName) << "}\n";
+  finish(meta, path);
+  ++metrics_.snapshot_count;
+  metrics_.snapshot_write_s += tp1::seconds(start);
 }
 
 // Binary snapshot: raw float32 pressure, one value per node, same node order
@@ -687,6 +788,151 @@ void SEMproxy::saveSnapshotBin(int timestep)
     if (!sliced) coords_written_ = true;
   }
 }
+void SEMproxy::saveSeismograms()
+{
+  Kokkos::fence();
+  const auto start = tp1::Clock::now();
+  fs::path base(sismo_file_);
+  if (!base.parent_path().empty()) fs::create_directories(base.parent_path());
+  auto finish = [&](std::ofstream& out, const fs::path& path) {
+    metrics_.sismo_bytes += tp1::finish(out, path, durable_outputs_, metrics_.fsync_s);
+  };
+  if (sismo_format_ != "bin") {
+    auto path = base;
+    if (sismo_format_ == "both") path.replace_extension(".csv");
+    std::ofstream out(path);
+    out << "time";
+    for (std::size_t r = 0; r < rcv_coords_.size(); ++r) out << ",receiver_" << r;
+    out << '\n' << std::setprecision(17);
+    for (int t = 0; t < metrics_.completed_steps; ++t) {
+      out << (t + 1) * double(dt_);
+      for (std::size_t r = 0; r < rcv_coords_.size(); ++r) out << ',' << pnAtReceiver(r, t);
+      out << '\n';
+    }
+    finish(out, path);
+  }
+  if (sismo_format_ != "csv") {
+    auto path = base;
+    if (sismo_format_ == "both") path.replace_extension(".bin");
+    std::ofstream out(path, std::ios::binary);
+    // Sample-major blocks: no assumption about the LayoutLeft/Right of the Kokkos view.
+    std::vector<float> block;
+    for (int t = 0; t < metrics_.completed_steps;) {
+      const int end = std::min(t + 1024, metrics_.completed_steps);
+      block.clear();
+      block.reserve((end - t) * rcv_coords_.size());
+      for (; t < end; ++t)
+        for (std::size_t r = 0; r < rcv_coords_.size(); ++r) block.push_back(pnAtReceiver(r, t));
+      tp1::writeFloat32(out, block);
+    }
+    finish(out, path);
+  }
+  auto path = base;
+  path.replace_extension(".json");
+  std::ofstream meta(path);
+  meta << std::setprecision(17)
+       << "{\"schema\":\"funtides.seismograms.v1\",\"dtype\":\"<f4\",\"layout\":\"sample-major\","
+       << "\"samples\":" << metrics_.completed_steps << ",\"dt_s\":" << dt_
+       << ",\"time_start_s\":" << dt_ << ",\"receivers\":[";
+  for (std::size_t r = 0; r < rcv_coords_.size(); ++r) {
+    if (r) meta << ',';
+    meta << '[' << rcv_coords_[r][0] << ',' << rcv_coords_[r][1] << ',' << rcv_coords_[r][2] << ']';
+  }
+  meta << "]}\n";
+  finish(meta, path);
+  metrics_.sismo_write_s += tp1::seconds(start);
+}
+
+void SEMproxy::writeMetrics(double initial_s, double total_s) const
+{
+  if (metrics_file_.empty()) return;
+  const fs::path path(metrics_file_);
+  if (!path.parent_path().empty()) fs::create_directories(path.parent_path());
+  std::ofstream out(path);
+  const std::string space = Kokkos::DefaultExecutionSpace::name();
+  const bool gpu = space == "Cuda" || space == "HIP" || space == "SYCL";
+  out << std::setprecision(17)
+      << "{\n  \"schema\": \"funtides.metrics.v1\",\n"
+      << "  \"backend\": " << tp1::jsonString(gpu ? "gpu" : "cpu")
+      << ",\n  \"execution_space\": " << tp1::jsonString(space)
+      << ",\n  \"compiler\": " << tp1::jsonString(__VERSION__)
+      << ",\n  \"pressure_bytes_per_value\": 4,\n  \"nodes\": " << m_mesh->getNumberOfNodes()
+      << ",\n  \"elements\": " << m_mesh->getNumberOfElements()
+      << ",\n  \"order\": " << m_mesh->getOrder()
+      << ",\n  \"steps\": " << metrics_.completed_steps
+      << ",\n  \"receivers\": " << (record_receivers_ ? rcv_coords_.size() : 0)
+      << ",\n  \"dt_s\": " << dt_ << ",\n  \"requested_time_s\": " << timemax_
+      << ",\n  \"simulated_time_s\": " << metrics_.completed_steps * double(dt_)
+      << ",\n  \"snapshot_format\": " << tp1::jsonString(snap_format_)
+      << ",\n  \"sismo_format\": " << tp1::jsonString(sismo_format_)
+      << ",\n  \"io_sync\": " << tp1::jsonString(durable_outputs_ ? "fsync" : "buffered")
+      << ",\n  \"initial_s\": " << initial_s << ",\n  \"total_s\": " << total_s
+      << ",\n  \"run_s\": " << metrics_.run_s
+      << ",\n  \"compute_s\": " << metrics_.compute_s
+      << ",\n  \"receiver_sample_s\": " << metrics_.receiver_sample_s
+      << ",\n  \"snapshot_write_s\": " << metrics_.snapshot_write_s
+      << ",\n  \"sismo_write_s\": " << metrics_.sismo_write_s
+      << ",\n  \"other_processing_s\": " << metrics_.other_processing_s
+      << ",\n  \"fsync_s\": " << metrics_.fsync_s
+      << ",\n  \"snapshot_count\": " << metrics_.snapshot_count
+      << ",\n  \"snapshot_bytes\": " << metrics_.snapshot_bytes
+      << ",\n  \"sismo_bytes\": " << metrics_.sismo_bytes
+      << ",\n  \"stats_compute_s\": " << metrics_.stats_compute_s
+      << ",\n  \"stats_copy_s\": " << metrics_.stats_copy_s
+      << ",\n  \"stats_write_s\": " << metrics_.stats_write_s
+      << ",\n  \"stats_bytes\": " << metrics_.stats_bytes
+      << ",\n  \"stats_calls\": " << stats_count_
+      << ",\n  \"stats_transfer_bytes\": " << metrics_.stats_transfer_bytes
+      << ",\n  \"sismo_stats_s\": " << metrics_.sismo_stats_s
+      << ",\n  \"sismo_stats_copy_s\": " << metrics_.sismo_stats_copy_s
+      << ",\n  \"sismo_stats_write_s\": " << metrics_.sismo_stats_write_s
+      << ",\n  \"sismo_stats_bytes\": " << metrics_.sismo_stats_bytes
+      << ",\n  \"receiver_trace_bytes\": " << pnAtReceiver.extent(0) * pnAtReceiver.extent(1) * sizeof(float)
+      << ",\n  \"receiver_stats_memory_bytes\": " << receiver_stats_device_.extent(0) * sizeof(StreamStats)
+      << ",\n  \"slice_setup_s\": " << metrics_.slice_setup_s
+      << ",\n  \"slice_extract_s\": " << metrics_.slice_extract_s
+      << ",\n  \"slice_copy_s\": " << metrics_.slice_copy_s
+      << ",\n  \"slice_write_s\": " << metrics_.slice_write_s
+      << ",\n  \"slice_count\": " << metrics_.slice_count
+      << ",\n  \"slice_nodes\": " << slice_nodes_.extent(0)
+      << ",\n  \"slice_bytes\": " << metrics_.slice_bytes
+      << ",\n  \"fft_prepare_s\": " << metrics_.fft.prepare_s
+      << ",\n  \"fft_plan_s\": " << metrics_.fft.plan_s
+      << ",\n  \"fft_h2d_s\": " << metrics_.fft.h2d_s
+      << ",\n  \"fft_compute_s\": " << metrics_.fft.compute_s
+      << ",\n  \"fft_d2h_s\": " << metrics_.fft.d2h_s
+      << ",\n  \"fft_write_s\": " << metrics_.fft.write_s
+      << ",\n  \"fft_total_s\": " << metrics_.fft.total_s
+      << ",\n  \"fft_h2d_bytes\": " << metrics_.fft.h2d_bytes
+      << ",\n  \"fft_d2h_bytes\": " << metrics_.fft.d2h_bytes
+      << ",\n  \"fft_output_bytes\": " << metrics_.fft.output_bytes
+      << ",\n  \"ppm_setup_s\": " << metrics_.ppm_setup_s
+      << ",\n  \"ppm_s\": " << metrics_.ppm_s
+      << ",\n  \"ppm_extract_s\": " << metrics_.ppm_extract_s
+      << ",\n  \"ppm_color_s\": " << metrics_.ppm_color_s
+      << ",\n  \"ppm_copy_s\": " << metrics_.ppm_copy_s
+      << ",\n  \"ppm_encode_s\": " << metrics_.ppm_encode_s
+      << ",\n  \"ppm_write_s\": " << metrics_.ppm_write_s
+      << ",\n  \"ppm_fsync_s\": " << metrics_.ppm_fsync_s
+      << ",\n  \"ppm_bytes\": " << metrics_.ppm_bytes
+      << ",\n  \"ppm_metrics_bytes\": " << metrics_.ppm_metrics_bytes
+      << ",\n  \"ppm_host_bytes\": " << metrics_.ppm_host_bytes
+      << ",\n  \"ppm_frames\": " << metrics_.ppm_frames
+      << ",\n  \"ppm_images\": " << metrics_.ppm_images
+      << ",\n  \"maps_update_s\": " << (maps_?maps_->metrics().update_s:0)
+      << ",\n  \"maps_copy_s\": " << (maps_?maps_->metrics().copy_s:0)
+      << ",\n  \"maps_write_s\": " << (maps_?maps_->metrics().write_s:0)
+      << ",\n  \"maps_render_s\": " << (maps_?maps_->metrics().render_s:0)
+      << ",\n  \"maps_memory_bytes\": " << (maps_?maps_->metrics().memory_bytes:0)
+      << ",\n  \"maps_reference_memory_bytes\": " << (maps_?maps_->metrics().reference_memory_bytes:0)
+      << ",\n  \"maps_bytes\": " << (maps_?maps_->metrics().bytes:0)
+      << ",\n  \"total_output_bytes\": " << metrics_.snapshot_bytes + metrics_.sismo_bytes + metrics_.stats_bytes + metrics_.sismo_stats_bytes + metrics_.slice_bytes + metrics_.fft.output_bytes + metrics_.ppm_bytes + metrics_.ppm_metrics_bytes + (maps_?maps_->metrics().bytes:0)
+      << ",\n  \"raw_output_bytes\": " << metrics_.snapshot_bytes + metrics_.sismo_bytes
+      << "\n}\n";
+  out.close();
+  if (!out) throw std::runtime_error("Cannot write metrics: " + metrics_file_);
+}
+
 // sismos : lit le fichier des recepteurs.
 // Une ligne = un recepteur "x,y,z" (virgules, espaces ou ';' acceptes).
 // Les lignes vides, les commentaires '#' et un eventuel en-tete texte
@@ -698,8 +944,10 @@ std::vector<std::array<float, 3>> SEMproxy::readReceivers(
   if (!in) throw std::runtime_error("Cannot open receivers file: " + filename);
   std::vector<std::array<float, 3>> rcvs;
   std::string line;
+  int lineNumber = 0;
   while (std::getline(in, line))
   {
+    ++lineNumber;
     // 1. on enleve le commentaire eventuel (tout ce qui suit '#')
     auto hash = line.find('#');
     if (hash != std::string::npos) line.erase(hash);
@@ -711,184 +959,162 @@ std::vector<std::array<float, 3>> SEMproxy::readReceivers(
     //    un en-tete texte, la lecture echoue et on passe a la suivante
     std::istringstream iss(line);
     std::array<float, 3> c;
-    if (iss >> c[0] >> c[1] >> c[2]) rcvs.push_back(c);
+    if (line.find_first_not_of(" \t\r\n") == std::string::npos) continue;
+    if (iss >> c[0] >> c[1] >> c[2]) {
+      std::string extra;
+      if (iss >> extra)
+        throw std::runtime_error("Extra receiver column at line " + std::to_string(lineNumber));
+      rcvs.push_back(c);
+    } else {
+      std::istringstream header(line);
+      std::string x, y, z, extra;
+      if (rcvs.empty() && (header >> x >> y >> z) && x == "x" && y == "y" && z == "z" && !(header >> extra))
+        continue;
+      throw std::runtime_error("Invalid receiver at " + filename + ":" + std::to_string(lineNumber));
+    }
   }
   if (rcvs.empty())
     throw std::runtime_error("No receiver found in file: " + filename);
   return rcvs;
 }
+void SEMproxy::updateReceiverStatistics(int timestep)
+{
+  auto values = pnAtReceiver;
+  auto stats = receiver_stats_device_;
+  const int index = keep_receiver_traces_ ? timestep : 0;
+  Kokkos::parallel_for("ReceiverWelford", rcv_coords_.size(), KOKKOS_LAMBDA(int r) {
+    stats(r).add(values(r, index));
+  });
+}
+
+void SEMproxy::saveReceiverStatistics()
+{
+  const auto copyStart = tp1::Clock::now();
+  auto host = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{}, receiver_stats_device_);
+  Kokkos::fence();
+  metrics_.sismo_stats_copy_s += tp1::seconds(copyStart);
+  if (sismo_stats_file_.empty()) return;
+  const auto writeStart = tp1::Clock::now();
+  fs::path path(sismo_stats_file_);
+  if (!path.parent_path().empty()) fs::create_directories(path.parent_path());
+  std::ofstream out(path);
+  out << "receiver,count,min,max,mean,variance\n" << std::setprecision(17);
+  for (std::size_t r = 0; r < rcv_coords_.size(); ++r) {
+    const auto& stats = host(r);
+    out << r << ',' << stats.n << ',' << stats.minVal << ',' << stats.maxVal << ','
+        << stats.mean << ',' << stats.variance() << '\n';
+  }
+  metrics_.sismo_stats_bytes = tp1::finish(out, path, durable_outputs_, metrics_.fsync_s);
+  metrics_.sismo_stats_write_s += tp1::seconds(writeStart);
+}
+
+void SEMproxy::initSlice()
+{
+  const auto start = tp1::Clock::now();
+  const auto plane = SliceUtils::selectPlane(*m_mesh, slice_plane_, slice_requested_);
+  slice_coordinate_ = plane.coordinate;
+  const auto& indices = plane.nodes;
+  slice_nodes_ = allocateVector<vectorInt>(indices.size(), "sliceNodes");
+  for (std::size_t n = 0; n < indices.size(); ++n) slice_nodes_(n) = indices[n];
+  slice_values_ = decltype(slice_values_)("sliceValues", indices.size());
+  slice_host_values_ = decltype(slice_host_values_)("sliceHostValues", indices.size());
+  Kokkos::fence();
+  metrics_.slice_setup_s = tp1::seconds(start);
+}
+
+void SEMproxy::saveSlice(int timestep)
+{
+  Kokkos::fence();
+  const auto extractStart = tp1::Clock::now();
+  SliceUtils::gather<Kokkos::DefaultExecutionSpace>(pnGlobal, i1, slice_nodes_, slice_values_);
+  Kokkos::fence();
+  metrics_.slice_extract_s += tp1::seconds(extractStart);
+  const auto copyStart = tp1::Clock::now();
+  Kokkos::deep_copy(slice_host_values_, slice_values_);
+  Kokkos::fence();
+  metrics_.slice_copy_s += tp1::seconds(copyStart);
+  const auto writeStart = tp1::Clock::now();
+  fs::create_directories(slice_folder_);
+  auto finish = [&](std::ofstream& out, const fs::path& path) {
+    metrics_.slice_bytes += tp1::finish(out, path, durable_outputs_, metrics_.fsync_s);
+  };
+  const int count = slice_nodes_.extent(0);
+  if (!slice_coords_written_) {
+    std::vector<float> xyz(3 * count);
+    for (int n = 0; n < count; ++n)
+      for (int d = 0; d < 3; ++d) xyz[3 * n + d] = m_mesh->nodeCoord(slice_nodes_(n), d);
+    const auto path = fs::path(slice_folder_) / "coords.bin";
+    std::ofstream out(path, std::ios::binary);
+    tp1::writeFloat32(out, xyz);
+    finish(out, path);
+    slice_coords_written_ = true;
+  }
+  std::ostringstream name;
+  name << "slice_it_" << std::setw(6) << std::setfill('0') << timestep;
+  const auto base = fs::path(slice_folder_) / name.str();
+  std::vector<float> data(count);
+  for (int n = 0; n < count; ++n) data[n] = slice_host_values_(n);
+  {
+    const auto path = base.string() + ".bin";
+    std::ofstream out(path, std::ios::binary);
+    tp1::writeFloat32(out, data);
+    finish(out, path);
+  }
+  const auto path = base.string() + ".json";
+  std::ofstream meta(path);
+  meta << std::setprecision(17)
+       << "{\"schema\":\"funtides.snapshot.v1\",\"kind\":\"slice\",\"dtype\":\"<f4\",\"count\":" << count
+       << ",\"coordinates\":\"coords.bin\",\"step\":" << timestep
+       << ",\"dt_s\":" << dt_ << ",\"time_s\":" << (timestep + 1) * double(dt_)
+       << ",\"plane\":" << tp1::jsonString(slice_plane_) << ",\"requested_position\":" << slice_requested_
+       << ",\"position\":" << slice_coordinate_ << "}\n";
+  finish(meta, path);
+  ++metrics_.slice_count;
+  metrics_.slice_write_s += tp1::seconds(writeStart);
+}
+
 void SEMproxy::computePressureStatistics(int column, int step)
 {
-  const int nbNodes = m_mesh->getNumberOfNodes();
-
-  if (nbNodes <= 0)
-    throw std::runtime_error("Cannot compute statistics on an empty field.");
-  
   Kokkos::fence();
-
-  const auto start = std::chrono::steady_clock::now();
-
-  auto pressure = pnGlobal;
-
-  float minPressure = std::numeric_limits<float>::max();
-  float maxPressure = std::numeric_limits<float>::lowest();
-  double sumPressure = 0.0;
-
-  Kokkos::parallel_reduce(
-      "PressureMin",
-      nbNodes,
-      KOKKOS_LAMBDA(const int n, float& localMin) {
-        const float value = pressure(n, column);
-        if (value < localMin)
-          localMin = value;
-      },
-      Kokkos::Min<float>(minPressure));
-
-  Kokkos::parallel_reduce(
-      "PressureMax",
-      nbNodes,
-      KOKKOS_LAMBDA(const int n, float& localMax) {
-        const float value = pressure(n, column);
-        if (value > localMax)
-          localMax = value;
-      },
-      Kokkos::Max<float>(maxPressure));
-
-  Kokkos::parallel_reduce(
-      "PressureSum",
-      nbNodes,
-      KOKKOS_LAMBDA(const int n, double& localSum) {
-        localSum += static_cast<double>(pressure(n, column));
-      },
-      sumPressure);
-
-  const double meanPressure = sumPressure / nbNodes;
-  double variancePressure = 0.0;
-
-  Kokkos::parallel_reduce(
-      "PressureVariance",
-      nbNodes,
-      KOKKOS_LAMBDA(const int n, double& localVariance) {
-        const double difference =
-            static_cast<double>(pressure(n, column)) - meanPressure;
-        localVariance += difference * difference;
-      },
-      variancePressure);
-
-  variancePressure /= nbNodes;
-
+  const auto start = tp1::Clock::now();
+  Kokkos::parallel_reduce("PressureWelford", m_mesh->getNumberOfNodes(),
+                         PressureReduction{pnGlobal, column}, pressure_stats_device_);
   Kokkos::fence();
-
-  const double elapsedMs =
-      std::chrono::duration<double, std::milli>(
-          std::chrono::steady_clock::now() - start)
-          .count();
-
-  recordStats(step, "gpu", minPressure, maxPressure, meanPressure,
-              variancePressure, 0.0, elapsedMs, elapsedMs,
-              2 * sizeof(float) + 2 * sizeof(double));
-
-  std::cout << "[In-situ Kokkos] pas=" << step
-            << " min=" << minPressure
-            << " max=" << maxPressure
-            << " moyenne=" << meanPressure
-            << " variance=" << variancePressure
-            << " temps_ms=" << elapsedMs << '\n';
+  const auto copied = tp1::Clock::now();
+  const double computeMs = tp1::seconds(start) * 1000;
+  Kokkos::deep_copy(pressure_stats_host_, pressure_stats_device_);
+  Kokkos::fence();
+  const double copyMs = tp1::seconds(copied) * 1000;
+  const auto stats = pressure_stats_host_();
+  recordStats(step, "gpu", stats.minVal, stats.maxVal, stats.mean, stats.variance(),
+              copyMs, computeMs, copyMs + computeMs, sizeof(StreamStats));
 }
-// Statistiques in situ du champ de pression, version CPU, une seule passe.
-// column : colonne de pnGlobal a analyser (celle qui vient d'etre calculee)
-// step   : numero du pas de temps (pour l'affichage uniquement)
+
 void SEMproxy::computePressureStatisticsCPU(int column, int step)
 {
-  const int nbNodes = m_mesh->getNumberOfNodes();
-  if (nbNodes <= 0)
-    throw std::runtime_error("Cannot compute statistics on an empty field.");
-
-  Kokkos::fence();  // make sure previous solver kernels are done before timing
-  const auto start = std::chrono::steady_clock::now();
-
-  double minP = pnGlobal(0, column);
-  double maxP = minP;
-  double mean = 0.0;  // moyenne courante
-  double m2 = 0.0;    // cumul des carres des ecarts a la moyenne courante
-
-  for (int n = 0; n < nbNodes; n++)
-  {
-    const double x = pnGlobal(n, column);
-    if (x < minP) minP = x;
-    if (x > maxP) maxP = x;
-    // Welford : mise a jour incrementale
-    const double delta = x - mean;
-    mean += delta / (n + 1);
-    m2 += delta * (x - mean);
-  }
-  const double variance = m2 / nbNodes;  // variance de population
-
-  const double elapsedMs =
-      std::chrono::duration<double, std::milli>(
-          std::chrono::steady_clock::now() - start)
-          .count();
-  recordStats(step, "cpu", minP, maxP, mean, variance, 0.0, elapsedMs,
-              elapsedMs, 0);
-
-  std::cout << "[In-situ CPU] pas=" << step << " min=" << minP
-            << " max=" << maxP << " moyenne=" << mean
-            << " variance=" << variance << " temps_ms=" << elapsedMs << '\n';
+  Kokkos::fence();
+  const auto start = tp1::Clock::now();
+  StreamStats stats;
+  for (int n = 0; n < m_mesh->getNumberOfNodes(); ++n) stats.add(pnGlobal(n, column));
+  const double computeMs = tp1::seconds(start) * 1000;
+  recordStats(step, "cpu", stats.minVal, stats.maxVal, stats.mean, stats.variance(),
+              0, computeMs, computeMs, 0);
 }
 
-// In-situ statistics, host version: explicit GPU->host copy of one column,
-// then a single-pass CPU loop (Welford). Copy and compute are timed separately.
-// column : column of pnGlobal to analyse (the one just computed)
-// step   : time step number (display only)
 void SEMproxy::computePressureStatisticsHostCopy(int column, int step)
 {
-  const int nbNodes = m_mesh->getNumberOfNodes();
-  if (nbNodes <= 0)
-    throw std::runtime_error("Cannot compute statistics on an empty field.");
-
-  // Host buffer, allocated outside the timed region
-  Kokkos::View<float*, Layout, Kokkos::HostSpace> hostCol("hostCol", nbNodes);
-  // The column is contiguous because Layout is LayoutLeft with CUDA
-  auto col = Kokkos::subview(pnGlobal, Kokkos::ALL, column);
-
-  Kokkos::fence();  // make sure the solver kernels are done before timing
-  const auto t0 = std::chrono::steady_clock::now();
-  Kokkos::deep_copy(hostCol, col);  // the GPU -> host transfer
-  const auto t1 = std::chrono::steady_clock::now();
-
-  // Single-pass statistics on the host copy
-  double minP = hostCol(0);
-  double maxP = minP;
-  double mean = 0.0;  // running mean
-  double m2 = 0.0;    // sum of squared deviations from the running mean
-
-  for (int n = 0; n < nbNodes; n++)
-  {
-    const double x = hostCol(n);
-    if (x < minP) minP = x;
-    if (x > maxP) maxP = x;
-    // Welford: incremental update
-    const double delta = x - mean;
-    mean += delta / (n + 1);
-    m2 += delta * (x - mean);
-  }
-  const double variance = m2 / nbNodes;
-
-  const auto t2 = std::chrono::steady_clock::now();
-
-  const double copyMs =
-      std::chrono::duration<double, std::milli>(t1 - t0).count();
-  const double computeMs =
-      std::chrono::duration<double, std::milli>(t2 - t1).count();
-  const std::size_t bytes = static_cast<std::size_t>(nbNodes) * sizeof(float);
-  
-  recordStats(step, "hostcopy", minP, maxP, mean, variance, copyMs,
-              computeMs, copyMs + computeMs, bytes);
-  
-  std::cout << "[In-situ HostCopy] step=" << step << " min=" << minP
-            << " max=" << maxP << " mean=" << mean
-            << " variance=" << variance << " copy_ms=" << copyMs
-            << " compute_ms=" << computeMs << " bytes=" << bytes << '\n';
+  Kokkos::fence();
+  const auto start = tp1::Clock::now();
+  Kokkos::deep_copy(stats_host_column_, Kokkos::subview(pnGlobal, Kokkos::ALL, column));
+  Kokkos::fence();
+  const double copyMs = tp1::seconds(start) * 1000;
+  const auto computeStart = tp1::Clock::now();
+  StreamStats stats;
+  for (int n = 0; n < m_mesh->getNumberOfNodes(); ++n) stats.add(stats_host_column_(n));
+  const double computeMs = tp1::seconds(computeStart) * 1000;
+  recordStats(step, "hostcopy", stats.minVal, stats.maxVal, stats.mean, stats.variance(),
+              copyMs, computeMs, copyMs + computeMs,
+              m_mesh->getNumberOfNodes() * sizeof(float));
 }
 
 void SEMproxy::recordStats(int step, const char* mode, double minP,
@@ -899,16 +1125,23 @@ void SEMproxy::recordStats(int step, const char* mode, double minP,
   stats_total_ms_ += totalMs;
   stats_count_++;
 
+  metrics_.stats_compute_s += computeMs / 1000;
+  metrics_.stats_copy_s += copyMs / 1000;
+  metrics_.stats_transfer_bytes += bytes;
+  const auto writeStart = tp1::Clock::now();
   if (stats_out_.is_open())
     stats_out_ << step << ',' << minP << ',' << maxP << ',' << mean << ','
                << variance << ',' << totalMs << ',' << mode << ',' << copyMs
-               << ',' << computeMs << ',' << bytes << '\n';
+               << ',' << computeMs << ',' << bytes << ',' << (step + 1) * double(dt_)
+               << ',' << m_mesh->getNumberOfNodes() << '\n';
+  metrics_.stats_write_s += tp1::seconds(writeStart);
 }
 
 void SEMproxy::savePPMSlice(int step, int column)
 {
     if (!visu_slice_) return;
     Kokkos::fence();
+    const auto frameStart=tp1::Clock::now();
 
     std::ostringstream filename;
     filename << visu_folder_ << "/slice_" << visu_plane_ << "_it_"
@@ -917,6 +1150,18 @@ void SEMproxy::savePPMSlice(int step, int column)
     const TP3FrameMetrics metrics = visu_slice_->savePPM(
         pnGlobal, column, filename.str(), visu_format_, visu_scale_, visu_fsync_);
 
+    metrics_.ppm_extract_s+=metrics.extract_ms/1000;
+    metrics_.ppm_color_s+=metrics.color_ms/1000;
+    metrics_.ppm_copy_s+=metrics.copy_ms/1000;
+    metrics_.ppm_host_bytes+=metrics.host_bytes;
+    ++metrics_.ppm_frames;
+    for(const auto& file:metrics.files) {
+      metrics_.ppm_bytes+=file.size_bytes; ++metrics_.ppm_images;
+      metrics_.ppm_encode_s+=file.encode_ms/1000;
+      metrics_.ppm_write_s+=file.write_ms/1000;
+      metrics_.ppm_fsync_s+=file.fsync_ms/1000;
+      metrics_.fsync_s+=file.fsync_ms/1000;
+    }
     const std::filesystem::path csv_path =
         std::filesystem::path(visu_folder_) / "visu_metrics.csv";
     const bool write_header = !std::filesystem::exists(csv_path) ||
@@ -927,7 +1172,7 @@ void SEMproxy::savePPMSlice(int step, int column)
     if (write_header) {
         csv << "step,plane,format,width,height,size_bytes,extract_ms,color_ms,"
                "encode_ms,write_ms,fsync_ms,output_total_ms,frame_total_ms,"
-               "fsync_enabled,path\n";
+               "fsync_enabled,path,backend,normalization,scale,max_abs,copy_ms,host_bytes,time_s,position_m\n";
     }
     for (const auto& file : metrics.files) {
         csv << step << ',' << visu_plane_ << ',' << file.format << ','
@@ -935,14 +1180,19 @@ void SEMproxy::savePPMSlice(int step, int column)
             << metrics.extract_ms << ',' << metrics.color_ms << ','
             << file.encode_ms << ',' << file.write_ms << ',' << file.fsync_ms << ','
             << file.total_ms << ',' << metrics.total_ms << ','
-            << (file.fsync_enabled ? 1 : 0) << ',' << file.path << '\n';
+            << (file.fsync_enabled ? 1 : 0) << ',' << file.path << ',' << visu_backend_ << ','
+            << visu_normalization_ << ',' << metrics.scale << ',' << metrics.max_abs << ','
+            << metrics.copy_ms << ',' << metrics.host_bytes << ',' << (step+1)*double(dt_) << ','
+            << visu_slice_->planeCoordinate() << '\n';
     }
     if (!csv) throw std::runtime_error("Error writing visualization metrics CSV");
+    metrics_.ppm_metrics_bytes=tp1::finish(csv,csv_path,visu_fsync_,metrics_.fsync_s);
+    metrics_.ppm_s+=tp1::seconds(frameStart);
 }
 
 bool SEMproxy::runInSituProcessing(int step)
 {
-  (void)step;  // unused until the parts are implemented
+  if (maps_) maps_->update(pnGlobal,i1,step);
 
   // Steering is read first, so that its commands apply from this step on
   if (insitu_extra_ == "steering")
@@ -955,7 +1205,7 @@ bool SEMproxy::runInSituProcessing(int step)
   {
     if (step % visu_interval_ == 0)
     {
-      savePPMSlice(step, i2);
+      savePPMSlice(step, i1);
     }
   }
 

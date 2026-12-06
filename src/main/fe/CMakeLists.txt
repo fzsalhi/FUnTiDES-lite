@@ -6,8 +6,9 @@ if(COMPILE_SEM)
   add_executable(semproxy
     src/main.cc
     src/sem_proxy.cc
-    src/tp3_ppm_visu.cc
-    src/tp3_slice_cpu.cc
+    ${CMAKE_SOURCE_DIR}/tp3/src/tp3_ppm_visu.cc
+    ${CMAKE_SOURCE_DIR}/tp3/src/tp3_slice.cc
+    ${CMAKE_SOURCE_DIR}/tp3/src/tp3_maps.cc
   )
   if(SEMPROXY_ENABLE_CUFFT)
     find_package(CUDAToolkit REQUIRED)
@@ -22,16 +23,17 @@ if(COMPILE_SEM)
         SEMPROXY_ENABLE_CUFFT
     )
 
-    target_link_libraries(semproxy
-      PRIVATE
-        CUDA::cufft_static_nocallback
-        CUDA::cudart_static
-    )
+    if(TARGET CUDA::cufft_static_nocallback)
+      target_link_libraries(semproxy PRIVATE CUDA::cufft_static_nocallback CUDA::cudart_static)
+    else()
+      target_link_libraries(semproxy PRIVATE CUDA::cufft CUDA::cudart)
+    endif()
   endif()
 
   target_include_directories(semproxy
     PRIVATE
       ${CMAKE_CURRENT_SOURCE_DIR}/include
+      ${CMAKE_SOURCE_DIR}/tp3/include
       ${CMAKE_SOURCE_DIR}/external/cxxopts
   )
 
