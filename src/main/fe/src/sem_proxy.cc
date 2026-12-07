@@ -155,6 +155,56 @@ SEMproxy::SEMproxy(const SemProxyOptions& opt)
     throw std::runtime_error("--insitu-compress: " + err);
   insitu_extra_ = opt.insitu_extra;
 
+  // Driven outputs options
+  driven_trigger_ = opt.driven_trigger;
+  driven_change_ = opt.driven_change;
+  driven_check_ = opt.driven_check;
+  driven_stop_ = opt.driven_stop;
+  driven_patience_ = opt.driven_patience;
+  if (insitu_extra_ == "driven")
+  {
+    if (!opt.is_snapshots)
+      throw std::runtime_error("--insitu-extra driven requires --is-snapshots");
+    if (driven_trigger_ < 0 || driven_change_ < 0 || driven_stop_ < 0 ||
+        driven_stop_ >= 1)
+      throw std::runtime_error("driven-trigger/change >= 0 and 0 <= driven-stop < 1");
+    if (driven_check_ < 1 || driven_patience_ < 1)
+      throw std::runtime_error("driven-check and driven-patience must be >= 1");
+    if (!opt.driven_roi.empty())
+    {
+      // "x0:x1,y0:y1,z0:z1"
+      std::stringstream ss(opt.driven_roi);
+      std::string part;
+      int d = 0;
+      while (std::getline(ss, part, ',') && d < 3)
+      {
+        const auto colon = part.find(':');
+        if (colon == std::string::npos)
+          throw std::runtime_error("--driven-roi must be x0:x1,y0:y1,z0:z1");
+        driven_roi_[d][0] = std::stod(part.substr(0, colon));
+        driven_roi_[d][1] = std::stod(part.substr(colon + 1));
+        if (driven_roi_[d][1] < driven_roi_[d][0])
+          throw std::runtime_error("--driven-roi: min > max");
+        ++d;
+      }
+      if (d != 3) throw std::runtime_error("--driven-roi must be x0:x1,y0:y1,z0:z1");
+      driven_roi_active_ = true;
+    }
+    if (!opt.driven_file.empty())
+    {
+      const std::filesystem::path log(opt.driven_file);
+      if (!log.parent_path().empty())
+        std::filesystem::create_directories(log.parent_path());
+      driven_out_.open(opt.driven_file);
+      if (!driven_out_)
+        throw std::runtime_error("Cannot open driven file: " + opt.driven_file);
+      driven_out_ << std::setprecision(9)
+                  << "step,time_s,roi_max,change,active,written,reason\n";
+    }
+  }
+  else if (insitu_extra_ != "none" && insitu_extra_ != "steering")
+    throw std::runtime_error("--insitu-extra must be none|steering|driven");
+
 
   // Steering options
   steer_file_ = opt.steer_file;
@@ -405,7 +455,9 @@ void SEMproxy::run()
     }
     metrics_.other_processing_s += tp1::seconds(otherStart);
 
-    if (is_snapshots_ && step % snap_time_interval_ == 0 && !compress_no_csv_)
+    // Regular snapshots (in driven mode, drivenOutputs() decides instead)
+    if (is_snapshots_ && insitu_extra_ != "driven" &&
+        step % snap_time_interval_ == 0 && !compress_no_csv_)
       saveSnapshot(step);
 
     if (slice_interval_ > 0 && step % slice_interval_ == 0) saveSlice(step);
@@ -437,6 +489,7 @@ void SEMproxy::run()
     metrics_.fsync_s+=maps_->metrics().fsync_s;
   }
   if (insitu_compress_ != "none") compressSeismograms();
+  if (insitu_extra_ == "driven") drivenSummary();
   if (insitu_extra_ == "steering")
     cout << "---- Steering : " << steer_reads_ << " reads, total "
          << steer_total_ms_ << " ms." << endl;
@@ -641,7 +694,8 @@ std::vector<int> SEMproxy::snapshotNodes() const
   nodes.reserve(nbNodes);
   if (slice_axis_ < 0)
   {
-    for (int n = 0; n < nbNodes; ++n) nodes.push_back(n);
+    for (int n = 0; n < nbNodes; ++n)
+      if (inDrivenRoi(n)) nodes.push_back(n);
     return nodes;
   }
   double dmin = std::numeric_limits<double>::max();
@@ -650,9 +704,23 @@ std::vector<int> SEMproxy::snapshotNodes() const
                                    slice_value_));
   const double sliceDist = dmin + 1e-5 * (1.0 + std::abs(slice_value_));
   for (int n = 0; n < nbNodes; ++n)
-    if (std::abs(m_mesh->nodeCoord(n, slice_axis_) - slice_value_) <= sliceDist)
+    if (std::abs(m_mesh->nodeCoord(n, slice_axis_) - slice_value_) <= sliceDist &&
+        inDrivenRoi(n))
       nodes.push_back(n);
   return nodes;
+}
+
+// True if node n is inside the driven-outputs region of interest (always true
+// when no ROI is set, or outside the driven mode).
+bool SEMproxy::inDrivenRoi(int n) const
+{
+  if (!driven_roi_active_) return true;
+  for (int d = 0; d < 3; ++d)
+  {
+    const double x = m_mesh->nodeCoord(n, d);
+    if (x < driven_roi_[d][0] || x > driven_roi_[d][1]) return false;
+  }
+  return true;
 }
 
 // Snapshot in the formats asked by --snap-format (csv, bin or both), plus a
@@ -1276,8 +1344,9 @@ bool SEMproxy::runInSituProcessing(int step)
   }
 
   // Part 3: other processing (steering, driven outputs, accumulated maps)
-  if (insitu_extra_ != "none")
+  if (insitu_extra_ == "driven")
   {
+    if (!drivenOutputs(step)) return false;  // early stop
   }
 
   return true;  // returning false would request a clean stop
@@ -1446,6 +1515,143 @@ void SEMproxy::steerFromFile(int step)
       compressSnapshot(step);
   }
 }
+// ---------------------------------------------------------------------------
+// Driven outputs (--insitu-extra driven)
+//
+// Every driven_check_ steps, one parallel reduction over the region of
+// interest (whole domain if no ROI) gives (DrivenReduction):
+//   roi_max = max |p|
+//   change  = max |p - p_last|, p_last = last written field (--driven-change)
+//             Same unit as p. Guarantee (with driven_check_ = 1): any field
+//             that is not written differs from the last written one by less
+//             than driven_change_ at every ROI node. Strong wave -> frequent
+//             outputs, weak or no wave -> rare outputs.
+//             (An L2 criterion ||p - p_last|| / ||p|| does not adapt here:
+//             the energy sum p^2 is conserved, a moving pulse changes by a
+//             constant fraction of itself at every step.)
+// Decision:
+//   active   = no trigger, or roi_max >= driven_trigger_        (event)
+//   write if active and one of:
+//     - first active check                     reason "event" / "start"
+//     - change >= driven_change_               reason "change"  (adaptive)
+//     - snap_time_interval_ steps since last   reason "interval" (max gap)
+//   stop  if driven_stop_ > 0, the event has been seen and roi_max stays
+//         below driven_stop_ * peak for driven_patience_ checks (early stop)
+// Without trigger/change/stop it reproduces the regular "every k steps" output.
+// ---------------------------------------------------------------------------
+bool SEMproxy::drivenOutputs(int step)
+{
+  if (step % driven_check_ != 0) return true;
+  const int nbNodes = m_mesh->getNumberOfNodes();
+  const bool withChange = driven_change_ > 0;
+
+  if (!driven_ready_)
+  {
+    // ROI mask, built once on the host then copied to the device
+    driven_roi_mask_ =
+        Kokkos::View<std::uint8_t*, DrivenMemSpace>("drivenRoi", nbNodes);
+    auto mask = Kokkos::create_mirror_view(driven_roi_mask_);
+    driven_roi_nodes_ = 0;
+    for (int n = 0; n < nbNodes; ++n)
+    {
+      mask(n) = inDrivenRoi(n) ? 1 : 0;
+      driven_roi_nodes_ += mask(n);
+    }
+    Kokkos::deep_copy(driven_roi_mask_, mask);
+    if (driven_roi_nodes_ == 0)
+      throw std::runtime_error("--driven-roi contains no mesh node");
+    // p_last: one extra field, only needed for the adaptive frequency
+    driven_last_ = Kokkos::View<float*, DrivenMemSpace>(
+        "drivenLast", withChange ? nbNodes : 1);
+    driven_ready_ = true;
+  }
+
+  // ---- indicators (timed: this is the cost of the driven outputs)
+  Kokkos::fence();
+  const auto start = tp1::Clock::now();
+  DrivenIndicators ind;
+  Kokkos::parallel_reduce(
+      "DrivenIndicators", nbNodes,
+      DrivenReduction{pnGlobal, i1, driven_roi_mask_, driven_last_,
+                      withChange && driven_last_valid_},
+      ind);
+  Kokkos::fence();
+  driven_ms_ += tp1::seconds(start) * 1000;
+  ++driven_checks_;
+
+  const double change = (withChange && driven_last_valid_) ? ind.max_diff : -1;
+
+  // ---- decision
+  const bool active = driven_trigger_ <= 0 || ind.roi_max >= driven_trigger_;
+  if (active && ind.roi_max > 0) driven_event_seen_ = true;
+  driven_peak_ = std::max(driven_peak_, ind.roi_max);
+
+  const char* reason = "";
+  if (active)
+  {
+    if (driven_last_write_ < 0)
+      reason = driven_trigger_ > 0 ? "event" : "start";
+    else if (change >= 0 && change >= driven_change_)
+      reason = "change";
+    else if (step - driven_last_write_ >= snap_time_interval_)
+      reason = "interval";
+  }
+  const bool write = reason[0] != '\0';
+  if (write)
+  {
+    if (!compress_no_csv_) saveSnapshot(step);
+    driven_last_write_ = step;
+    ++driven_written_;
+    if (withChange)
+    {
+      // keep the written field for the next change computation
+      Kokkos::parallel_for("DrivenCopy", nbNodes,
+                           DrivenCopy{pnGlobal, i1, driven_last_});
+      Kokkos::fence();
+      driven_last_valid_ = true;
+    }
+  }
+
+  // ---- early stop: the wave has passed through the region of interest
+  bool stop = false;
+  if (driven_stop_ > 0 && driven_event_seen_ && driven_peak_ > 0)
+  {
+    driven_below_ = ind.roi_max < driven_stop_ * driven_peak_ ? driven_below_ + 1 : 0;
+    stop = driven_below_ >= driven_patience_;
+  }
+
+  if (driven_out_.is_open())
+    driven_out_ << step << ',' << (step + 1) * double(dt_) << ',' << ind.roi_max
+                << ',' << change << ',' << int(active) << ',' << int(write) << ','
+                << (stop ? "stop" : reason) << '\n';
+  if (stop)
+  {
+    driven_stop_step_ = step;
+    std::cout << "[driven] step " << step << ": early stop, max|p| in ROI = "
+              << ind.roi_max << " < " << driven_stop_ << " x peak (" << driven_peak_
+              << ") during " << driven_patience_ << " checks" << std::endl;
+    return false;
+  }
+  return true;
+}
+
+// End-of-run summary: snapshots written vs the regular "every k steps"
+// output over the full simulation, bytes, and cost of the indicators.
+void SEMproxy::drivenSummary() const
+{
+  const int regular = (num_sample_ + snap_time_interval_ - 1) / snap_time_interval_;
+  cout << "---- Driven outputs : " << driven_written_ << " snapshots written ("
+       << regular << " with one every " << snap_time_interval_ << " steps), "
+       << metrics_.snapshot_bytes << " bytes, ROI = " << driven_roi_nodes_
+       << " nodes." << endl;
+  cout << "---- Driven outputs : " << driven_checks_ << " checks, indicators "
+       << driven_ms_ << " ms ("
+       << (driven_checks_ ? driven_ms_ / driven_checks_ : 0.0) << " ms/check)";
+  if (driven_stop_step_ >= 0)
+    cout << ", early stop at step " << driven_stop_step_ << " / " << num_sample_;
+  cout << "." << endl;
+}
+
 // Compress the newest pressure field (column i1) with the pipeline given by
 // --insitu-compress: quantize (raw, f16, int8, int16), then RLE if requested.
 // Logs the raw size, the stored size, the ratio and the time in the CSV.

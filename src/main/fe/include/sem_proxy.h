@@ -108,6 +108,52 @@ struct PressureReduction {
   KOKKOS_INLINE_FUNCTION void operator()(const int n, value_type& value) const { value.add(pressure(n, column)); }
 };
 
+// ---- Driven outputs (TP3 part 3, track 2) ----
+// Indicators computed in ONE parallel reduction over the nodes of the region
+// of interest (ROI, whole domain if none):
+//   roi_max  : max |p|                     (event trigger, early stop)
+//   max_diff : max |p - p_last|, p_last = field of the last written snapshot
+//                                          (adaptive frequency)
+// Only these 2 floats come back to the host, whatever the mesh size.
+using DrivenMemSpace = Kokkos::DefaultExecutionSpace::memory_space;
+
+struct DrivenIndicators {
+  float roi_max, max_diff;
+  KOKKOS_INLINE_FUNCTION DrivenIndicators() : roi_max(0), max_diff(0) {}
+};
+
+struct DrivenReduction {
+  using value_type = DrivenIndicators;
+  arrayReal pressure;
+  int column;
+  Kokkos::View<const std::uint8_t*, DrivenMemSpace> roi;  // 1 = node in the ROI
+  Kokkos::View<const float*, DrivenMemSpace> last;        // last written field
+  bool with_change;
+  KOKKOS_INLINE_FUNCTION void init(value_type& v) const { v = DrivenIndicators(); }
+  KOKKOS_INLINE_FUNCTION void join(value_type& dst, const value_type& src) const {
+    if (src.roi_max > dst.roi_max) dst.roi_max = src.roi_max;
+    if (src.max_diff > dst.max_diff) dst.max_diff = src.max_diff;
+  }
+  KOKKOS_INLINE_FUNCTION void operator()(const int n, value_type& v) const {
+    if (!roi(n)) return;
+    const float p = pressure(n, column);
+    const float a = p < 0 ? -p : p;
+    if (a > v.roi_max) v.roi_max = a;
+    if (with_change) {
+      float d = p - last(n);
+      d = d < 0 ? -d : d;
+      if (d > v.max_diff) v.max_diff = d;
+    }
+  }
+};
+
+// Copies one pressure column into a contiguous vector (p_last).
+struct DrivenCopy {
+  arrayReal pressure;
+  int column;
+  Kokkos::View<float*, DrivenMemSpace> dst;
+  KOKKOS_INLINE_FUNCTION void operator()(const int n) const { dst(n) = pressure(n, column); }
+};
 
 /**
  * @class SEMproxy
@@ -219,6 +265,28 @@ class SEMproxy
   // Read the steering control file and apply its commands (snapshot interval,
   // slice plane, immediate snapshot, clean stop). Timed: see steer_total_ms_.
   void steerFromFile(int step);
+  // Driven outputs (--insitu-extra driven). Called every step from
+  // runInSituProcessing(); writes a snapshot when the indicators ask for it.
+  // Returns false to request an early stop.
+  bool drivenOutputs(int step);
+  void drivenSummary() const;
+  bool inDrivenRoi(int n) const;
+  float driven_trigger_ = 0.f, driven_change_ = 0.f, driven_stop_ = 0.f;
+  int driven_check_ = 1, driven_patience_ = 5;
+  bool driven_roi_active_ = false;
+  double driven_roi_[3][2] = {{0, 0}, {0, 0}, {0, 0}};
+  bool driven_ready_ = false;          // device views allocated
+  Kokkos::View<std::uint8_t*, DrivenMemSpace> driven_roi_mask_;
+  Kokkos::View<float*, DrivenMemSpace> driven_last_;
+  bool driven_last_valid_ = false;     // driven_last_ holds a written field
+  int driven_last_write_ = -1;         // step of the last written snapshot
+  float driven_peak_ = 0.f;            // max over time of max|p| in the ROI
+  bool driven_event_seen_ = false;
+  int driven_below_ = 0;               // consecutive checks under the stop threshold
+  int driven_written_ = 0, driven_checks_ = 0, driven_stop_step_ = -1;
+  int driven_roi_nodes_ = 0;
+  double driven_ms_ = 0.0;             // time spent in the indicators
+  std::ofstream driven_out_;
   std::string visu_plane_;
   float visu_position_;
   int visu_width_;

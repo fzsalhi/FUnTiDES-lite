@@ -40,6 +40,15 @@ class SemProxyOptions
   // Steering: control file re-read every steer_interval steps
   std::string steer_file = "";
   int steer_interval = 10;
+  // Driven outputs (--insitu-extra driven): snapshots are written when an
+  // indicator says so, instead of every snap_time_interval steps.
+  float driven_trigger = 0.f;   // event: write only while max|p| in the ROI >= this (0 = off)
+  float driven_change = 0.f;    // adaptive: write when max|p - p_last| in the ROI >= this (0 = off)
+  int driven_check = 1;         // evaluate the indicators every N steps
+  float driven_stop = 0.f;      // early stop: max|p| in the ROI < this * peak (0 = off)
+  int driven_patience = 5;      // ... during this many consecutive checks
+  std::string driven_roi = "";  // region of interest "x0:x1,y0:y1,z0:z1" ("" = whole domain)
+  std::string driven_file = ""; // CSV log of every decision
   std::string compress_bounds = "snapshot";  // snapshot | global
   float       compress_amax   = 0.f;         // borne fixe si bounds == global
   int stats_interval = 0;
@@ -278,7 +287,21 @@ class SemProxyOptions
 ("steer-file", "Steering control file, re-read during the run",
           cxxopts::value<std::string>(o.steer_file))
         ("steer-interval", "Read the steering file every N time steps",
-          cxxopts::value<int>(o.steer_interval)->default_value("10"));
+          cxxopts::value<int>(o.steer_interval)->default_value("10"))
+        ("driven-trigger", "Driven outputs: write only while max|p| in the ROI >= value (0 = off)",
+          cxxopts::value<float>(o.driven_trigger))
+        ("driven-change", "Driven outputs: write when max|p - p_last| in the ROI >= value (0 = off)",
+          cxxopts::value<float>(o.driven_change))
+        ("driven-check", "Driven outputs: evaluate the indicators every N steps",
+          cxxopts::value<int>(o.driven_check))
+        ("driven-stop", "Driven outputs: stop when max|p| in the ROI < value * peak (0 = off)",
+          cxxopts::value<float>(o.driven_stop))
+        ("driven-patience", "Driven outputs: consecutive checks below the stop threshold",
+          cxxopts::value<int>(o.driven_patience))
+        ("driven-roi", "Driven outputs: region of interest x0:x1,y0:y1,z0:z1",
+          cxxopts::value<std::string>(o.driven_roi))
+        ("driven-file", "Driven outputs: CSV log of the decisions",
+          cxxopts::value<std::string>(o.driven_file));
 
     opts.add_options()
     ("visu-plane", "Slice plane: XY, XZ or YZ",
