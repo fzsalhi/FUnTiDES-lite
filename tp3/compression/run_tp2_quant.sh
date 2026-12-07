@@ -35,11 +35,15 @@ ANALYSE="$ROOT/tp2/benchmarks/archives/analyze_snapshots.py"
 ANALYSE_CPM="$ROOT/tp3/compression/analyse_snapshots_cpm.py"
 COMPARE="$ROOT/tp3/compression/compare_quant.py"
 
-BOUND_OPTS=(--compress-bounds "$BOUNDS")
+# Bornes globales : suffixe "+global=<amax>" du mode (les options
+# --compress-bounds / --compress-amax sont validees mais ignorees par semproxy).
+# Ne concerne que les modes intN : f16 garde son propre format.
 if [[ $BOUNDS == global ]]; then
   [[ -n $AMAX ]] || { echo "BOUNDS=global demande AMAX=<max|p|>" >&2; exit 1; }
-  BOUND_OPTS+=(--compress-amax "$AMAX")
 fi
+mode_opt() {
+  if [[ $BOUNDS == global && $1 == int* ]]; then echo "$1+global=$AMAX"; else echo "$1"; fi
+}
 
 mkdir -p "$OUT"
 
@@ -53,7 +57,7 @@ if [[ $SKIP_SIM != 1 ]]; then
     echo ">>> simulation $m"
     # shellcheck disable=SC2086
     "$SEMPROXY" $MESH --is-snapshots --snap-time-interval "$INTERVAL" \
-      --snap-folder "$run" --insitu-compress "$m" "${BOUND_OPTS[@]}" \
+      --snap-folder "$run" --insitu-compress "$(mode_opt "$m")" \
       > "$run/semproxy.log" 2>&1 || { echo "echec, voir $run/semproxy.log" >&2; exit 1; }
   done
 fi
