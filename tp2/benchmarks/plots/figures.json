@@ -11,36 +11,36 @@
   ],
   "sources": {
     "snapshots.png": [
-      "/home/wiam/traitement_in_situ/FUnTiDES-lite/tp2/benchmarks/results/tp2_20261111T145417.364886Z_gpu.csv",
-      "/home/wiam/traitement_in_situ/FUnTiDES-lite/tp2/benchmarks/results/tp2_20261111T145417.364886Z_cpu.csv"
+      "/autofs/unityaccount/cremi/fzsalhi/FUnTiDES-lite/tp2/benchmarks/results/tp2_buffered_cpu.csv",
+      "/autofs/unityaccount/cremi/fzsalhi/FUnTiDES-lite/tp2/benchmarks/results/tp2_buffered_gpu.csv"
     ],
     "sismogrammes.png": [
-      "/home/wiam/traitement_in_situ/FUnTiDES-lite/tp2/benchmarks/results/tp2_20261111T145417.364886Z_gpu.csv",
-      "/home/wiam/traitement_in_situ/FUnTiDES-lite/tp2/benchmarks/results/tp2_20261111T145417.364886Z_cpu.csv"
+      "/autofs/unityaccount/cremi/fzsalhi/FUnTiDES-lite/tp2/benchmarks/results/tp2_buffered_cpu.csv",
+      "/autofs/unityaccount/cremi/fzsalhi/FUnTiDES-lite/tp2/benchmarks/results/tp2_buffered_gpu.csv"
     ],
     "fft.png": [
-      "/home/wiam/traitement_in_situ/FUnTiDES-lite/tp2/benchmarks/results/tp2_20261111T145417.364886Z_gpu.csv",
-      "/home/wiam/traitement_in_situ/FUnTiDES-lite/tp2/benchmarks/results/tp2_20261111T145417.364886Z_cpu.csv"
+      "/autofs/unityaccount/cremi/fzsalhi/FUnTiDES-lite/tp2/benchmarks/results/tp2_buffered_cpu.csv",
+      "/autofs/unityaccount/cremi/fzsalhi/FUnTiDES-lite/tp2/benchmarks/results/tp2_buffered_gpu.csv"
     ],
     "slices.png": [
-      "/home/wiam/traitement_in_situ/FUnTiDES-lite/tp2/benchmarks/results/tp2_20261111T145417.364886Z_gpu.csv",
-      "/home/wiam/traitement_in_situ/FUnTiDES-lite/tp2/benchmarks/results/tp2_20261111T145417.364886Z_cpu.csv"
+      "/autofs/unityaccount/cremi/fzsalhi/FUnTiDES-lite/tp2/benchmarks/results/tp2_buffered_cpu.csv",
+      "/autofs/unityaccount/cremi/fzsalhi/FUnTiDES-lite/tp2/benchmarks/results/tp2_buffered_gpu.csv"
     ],
     "statistiques_cpu_gpu.png": [
-      "/home/wiam/traitement_in_situ/FUnTiDES-lite/tp2/benchmarks/results/tp2_20261111T145417.364886Z_gpu.csv",
-      "/home/wiam/traitement_in_situ/FUnTiDES-lite/tp2/benchmarks/results/tp2_20261111T145417.364886Z_cpu.csv"
+      "/autofs/unityaccount/cremi/fzsalhi/FUnTiDES-lite/tp2/benchmarks/results/tp2_buffered_cpu.csv",
+      "/autofs/unityaccount/cremi/fzsalhi/FUnTiDES-lite/tp2/benchmarks/results/tp2_buffered_gpu.csv"
     ],
     "precision.png": [
-      "/home/wiam/traitement_in_situ/FUnTiDES-lite/tp2/benchmarks/results/tp2_20261111T145417.364886Z_gpu.csv",
-      "/home/wiam/traitement_in_situ/FUnTiDES-lite/tp2/benchmarks/results/tp2_20261111T145417.364886Z_cpu.csv"
+      "/autofs/unityaccount/cremi/fzsalhi/FUnTiDES-lite/tp2/benchmarks/results/tp2_buffered_cpu.csv",
+      "/autofs/unityaccount/cremi/fzsalhi/FUnTiDES-lite/tp2/benchmarks/results/tp2_buffered_gpu.csv"
     ],
     "scalabilite.png": [
-      "/home/wiam/traitement_in_situ/FUnTiDES-lite/tp2/benchmarks/results/tp2_20261111T145417.364886Z_gpu.csv",
-      "/home/wiam/traitement_in_situ/FUnTiDES-lite/tp2/benchmarks/results/tp2_20261111T145417.364886Z_cpu.csv"
+      "/autofs/unityaccount/cremi/fzsalhi/FUnTiDES-lite/tp2/benchmarks/results/tp2_buffered_cpu.csv",
+      "/autofs/unityaccount/cremi/fzsalhi/FUnTiDES-lite/tp2/benchmarks/results/tp2_buffered_gpu.csv"
     ],
     "cpu_vs_gpu.png": [
-      "/home/wiam/traitement_in_situ/FUnTiDES-lite/tp2/benchmarks/results/tp2_20261111T145417.364886Z_gpu.csv",
-      "/home/wiam/traitement_in_situ/FUnTiDES-lite/tp2/benchmarks/results/tp2_20261111T145417.364886Z_cpu.csv"
+      "/autofs/unityaccount/cremi/fzsalhi/FUnTiDES-lite/tp2/benchmarks/results/tp2_buffered_cpu.csv",
+      "/autofs/unityaccount/cremi/fzsalhi/FUnTiDES-lite/tp2/benchmarks/results/tp2_buffered_gpu.csv"
     ]
   },
   "primary_backend": "gpu",
