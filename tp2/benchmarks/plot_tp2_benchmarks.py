@@ -41,17 +41,17 @@ class Campaign:
         return all((size, mode) in self.groups for size in self.sizes for mode in modes)
 
     def series(self, label, mode, extract):
-        means, errors = [], []
+        medians, errors = [], []
         for size in self.sizes:
             values = [extract(r) for r in self.groups[(size, mode)]]
             if not values or not all(math.isfinite(v) for v in values):
                 raise ValueError(f'Mesure absente ou non finie : {size} {mode}')
-            means.append(statistics.mean(values))
-            errors.append(statistics.stdev(values) if len(values) > 1 else 0)
-        return dict(label=label, values=means, errors=errors)
+            medians.append(statistics.median(values))
+            errors.append((min(values), max(values)))
+        return dict(label=label, values=medians, errors=errors)
 
-    def mean(self, size, mode, extract):
-        return statistics.mean(extract(r) for r in self.groups[(size, mode)])
+    def median(self, size, mode, extract):
+        return statistics.median(extract(r) for r in self.groups[(size, mode)])
 
     def sidecar(self, suffix):
         return self.path.with_name(self.path.stem + suffix)
@@ -75,7 +75,7 @@ def phases(campaign, title, modes, components):
     size = campaign.sizes[-1]
     return dict(title=f'{title} — {size}', ylabel='Temps cumule (ms)',
                 bars=[label for label, mode in modes],
-                components=[dict(label=label, values=[campaign.mean(size, mode, extract) * 1000
+                components=[dict(label=label, values=[campaign.median(size, mode, extract) * 1000
                             for _, mode in modes]) for label, extract in components])
 
 
@@ -124,10 +124,11 @@ def draw(output, name, title, panels):
             for j, curve in enumerate(item['series']):
                 block = f'data_{index}_{j}'
                 errors = curve.get('errors')
-                values = [f'{a:.12g} {b:.12g}' + (f' {errors[i]:.12g}' if errors is not None else '')
+                values = [f'{a:.12g} {b:.12g}'
+                          + (f' {errors[i][0]:.12g} {errors[i][1]:.12g}' if errors is not None else '')
                           for i,(a,b) in enumerate(zip(x, curve['values']))]
                 blocks.append(f'${block} << EOD\n' + '\n'.join(values) + '\nEOD')
-                style = '1:2:3 with yerrorlines' if errors is not None else '1:2 with linespoints'
+                style = '1:2:3:4 with yerrorlines' if errors is not None else '1:2 with linespoints'
                 plots.append(f'${block} using {style} lw 2.5 pt {7+j*2} ps 1.0 lc rgb "{COLORS[j]}" title {gnuplot_string(curve["label"])}')
         commands.append('plot ' + ', '.join(plots))
     script = '\n'.join(blocks) + f'\nset terminal pngcairo size {width},{height} enhanced font "Sans,12"\n'
@@ -283,7 +284,8 @@ def write_summary(output,campaigns):
                 if key.endswith(('_s','_bytes')):
                     values=[float(r[key]) for r in group]
                     row.update({key+'_mean':statistics.mean(values),key+'_median':statistics.median(values),
-                                key+'_std':statistics.stdev(values) if len(values)>1 else 0})
+                                key+'_std':statistics.stdev(values) if len(values)>1 else 0,
+                                key+'_min':min(values),key+'_max':max(values)})
             rows.append(row)
     with (output/'summary.csv').open('w',newline='') as stream:
         writer=csv.DictWriter(stream,list(rows[0]),lineterminator='\n')

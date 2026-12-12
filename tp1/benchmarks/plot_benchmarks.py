@@ -60,7 +60,7 @@ def average(rows, field):
         except (TypeError, ValueError):
             continue
 
-    return statistics.mean(values) if values else 0.0
+    return statistics.median(values) if values else 0.0
 
 
 def gnuplot_string(value):
@@ -74,12 +74,13 @@ def plot_lines(filename, title, y_label, thread_counts, series, zero_based=True,
     for index, (label, values) in enumerate(series):
         name = f"series_{index}"
         pairs = "\n".join(
-            f"{threads} {value:.12g}" + (f" {errors[index][j]:.12g}" if errors is not None else "")
+            f"{threads} {value:.12g}"
+            + (f" {errors[index][j][0]:.12g} {errors[index][j][1]:.12g}" if errors is not None else "")
             for j, (threads, value) in enumerate(zip(thread_counts, values)) if value is not None
         )
         blocks.append(f"${name} << EOD\n{pairs}\nEOD\n")
         plots.append(
-            f"${name} using {'1:2:3 with yerrorlines' if errors is not None else '1:2 with linespoints'} lw 3 "
+            f"${name} using {'1:2:3:4 with yerrorlines' if errors is not None else '1:2 with linespoints'} lw 3 "
             f"pt {POINT_TYPES[index % len(POINT_TYPES)]} ps 1.2 "
             f"title {gnuplot_string(label)}"
         )
@@ -352,7 +353,7 @@ def legacy_main():
     plot_lines(
         "csv_size.png",
         "Taille totale des CSV generes",
-        "Taille moyenne (MiB)",
+        "Taille mediane (MiB)",
         thread_counts,
         mode_series(groups, thread_counts, modes, "total_csv_mib"),
     )
@@ -483,18 +484,16 @@ def main():
         series, errors = [], []
         scale = 2**20 if column == "raw_output_bytes" else 1
         for label, backend, fmt in curves:
-            means, deviations = [], []
+            medians, ranges = [], []
             for size in sizes:
                 rows = groups.get((backend, fmt, size))
                 if not rows:
-                    return  
+                    return
                 numbers = [value(r, column) / scale for r in rows]
-                avg = statistics.mean(numbers)
-                std = statistics.stdev(numbers) if len(numbers) > 1 else 0.0
-                means.append(avg)
-                deviations.append(std)
-            series.append((label, means))
-            errors.append(deviations)
+                medians.append(statistics.median(numbers))
+                ranges.append((min(numbers), max(numbers)))
+            series.append((label, medians))
+            errors.append(ranges)
         if len(series) != 2:
             raise ValueError("Une comparaison doit contenir exactement deux courbes")
         plot_lines(filename, title + " — snapshots + sismogrammes", PLOT_COLUMNS[column][2],

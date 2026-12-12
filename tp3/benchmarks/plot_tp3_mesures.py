@@ -90,11 +90,8 @@ def draw_sync_comparison(output, buffered, synced, sizes, suffix):
         ]
         return dict(
             label=label,
-            values=[statistics.mean(values) for values in samples],
-            errors=[
-                statistics.stdev(values) if len(values) > 1 else 0
-                for values in samples
-            ],
+            values=[statistics.median(values) for values in samples],
+            errors=[(min(values), max(values)) for values in samples],
         )
 
     def panel(title, ylabel, curves):
@@ -180,8 +177,8 @@ def main():
 
     def series(label, mode, extract):
         samples = [[extract(r) for r in groups[s, mode]] for s in sizes]
-        return dict(label=label, values=[statistics.mean(v) for v in samples],
-            errors=[statistics.stdev(v) if len(v) > 1 else 0 for v in samples])
+        return dict(label=label, values=[statistics.median(v) for v in samples],
+            errors=[(min(v), max(v)) for v in samples])
 
     def line(title, ylabel, curves, log=False):
         return dict(title=title, ylabel=ylabel, x=list(range(1, len(sizes) + 1)),
@@ -303,7 +300,8 @@ def main():
                 values = [float(r[key]) for r in group]
                 row.update({key + '_mean': statistics.mean(values), key
                     + '_median': statistics.median(values), key
-                    + '_std': statistics.stdev(values) if len(values) > 1 else 0})
+                    + '_std': statistics.stdev(values) if len(values) > 1 else 0,
+                    key + '_min': min(values), key + '_max': max(values)})
         summary.append(row)
     if summary:
         with (args.output / 'summary.csv').open('w', newline='') as stream:
