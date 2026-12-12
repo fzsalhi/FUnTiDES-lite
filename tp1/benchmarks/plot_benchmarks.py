@@ -8,6 +8,8 @@ import subprocess
 from collections import defaultdict
 from pathlib import Path
 
+import plot_workflow
+
 BASE_DIR = Path(__file__).resolve().parent
 RESULTS_FILE = BASE_DIR / "results" / "benchmarks.csv"
 PLOTS_DIR = BASE_DIR / "plots"
@@ -390,6 +392,8 @@ def main():
     parser.add_argument("--columns", default=DEFAULT_COLUMNS, help=",".join(PLOT_COLUMNS))
     parser.add_argument("--threads", type=int, help="Nombre de threads CPU ; maximum disponible par defaut")
     parser.add_argument("--clean-plots", action="store_true")
+    parser.add_argument("--compare-sync", type=Path,
+                        help="CSV de la meme campagne dans l'autre mode io-sync (figure buffered_vs_fsync)")
     args = parser.parse_args()
     if not args.input:
         candidates = list((BASE_DIR / "results").glob("benchmarks*.csv"))
@@ -531,6 +535,14 @@ def main():
             writer = csv.DictWriter(stream, fieldnames=list(plotted[0]), lineterminator="\n")
             writer.writeheader()
             writer.writerows(plotted)
+    def at_threads(rows):
+        return [r for r in rows if int(r["threads"]) == threads]
+
+    sync_rows = None
+    if args.compare_sync:
+        with args.compare_sync.open(newline="") as stream:
+            sync_rows = at_threads(csv.DictReader(stream))
+    plot_workflow.plot_all(at_threads(records), PLOTS_DIR, sync_rows)
     print(f"{len(selected)} mesures combinees, {threads} threads CPU, repetitions par cas : {repetitions}")
     print(f"{len(rendered)} figures a deux courbes : {PLOTS_DIR}")
 
