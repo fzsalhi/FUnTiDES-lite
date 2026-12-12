@@ -305,6 +305,7 @@ def main():
     parser.add_argument("--modes", type=parse_modes, default=MODE_ORDER)
     parser.add_argument("--formats", default="csv,bin")
     parser.add_argument("--sizes", default="10,15,20", help="Nombre d'éléments par axe pour S,M,L")
+    parser.add_argument("--labels", default="S,M,L", help="Noms des trois tailles de --sizes")
     parser.add_argument("--order", type=int, default=ORDER)
     parser.add_argument("--dt", type=float, default=DT)
     parser.add_argument("--timemax", type=float, default=TIMEMAX)
@@ -343,7 +344,9 @@ def main():
             raise ValueError()
     except ValueError:
         parser.error("--sizes attend trois entiers positifs distincts, par exemple 10,15,20")
-    labels = ["S", "M", "L"]
+    labels = [item.strip() for item in args.labels.split(",")]
+    if len(labels) != 3 or len(set(labels)) != 3 or not all(labels):
+        parser.error("--labels attend trois noms distincts, par exemple S,M,L")
     if args.quick:
         elements, labels, args.timemax, args.interval = [4, 6, 8], ["small", "medium", "large"], 0.12, 20
     formats = args.formats.split(",")

@@ -265,9 +265,9 @@ def main():
             maps_rows = list(csv.DictReader(stream))
         by = {(r['size'], r['quantity']): r for r in maps_rows}
 
-        def map_line(title, ylabel, quantity, curves):
+        def map_line(title, ylabel, quantity, curves, log_y=False):
             return dict(title=title, ylabel=ylabel, x=list(range(1, len(sizes) + 1)),
-                ticks=sizes, xlabel='Configuration', series=[dict(label=label,
+                ticks=sizes, xlabel='Configuration', log_y=log_y, series=[dict(label=label,
                 values=[extract(by[s, quantity]) for s in sizes]) for (label,
                 extract) in curves])
         if (all(((s, q) in by for s in sizes for q in ['maximum_amplitude',
@@ -276,7 +276,7 @@ def main():
                 'Tous les pas ou snapshots espaces : effet sur les cartes',
                 [map_line('Amplitude maximale', 'Erreur normalisee',
                 'maximum_amplitude', [('RMSE', lambda r: float(r['rmse_norm'])),
-                ('Erreur maximale', lambda r: float(r['max_error_norm']))]),
+                ('Erreur maximale', lambda r: float(r['max_error_norm']))], log_y=True),
                 map_line('Premieres arrivees manquees', 'Noeuds atteints manques (%)',
                 'first_arrival', [('Echantillonnage des snapshots', lambda r: 100
                 * int(r['missed_nodes']) / max(1, int(r['reached_nodes'])))]),
@@ -287,7 +287,7 @@ def main():
                 map_line('Somme p^2, reference par maintien constant',
                 'Erreur normalisee', 'cumulative_energy', [('RMSE',
                 lambda r: float(r['rmse_norm'])), ('Erreur maximale',
-                lambda r: float(r['max_error_norm']))])])
+                lambda r: float(r['max_error_norm']))], log_y=True)])
     if synced_rows is not None:
         figures.append(draw_sync_comparison(
             args.output, rows, synced_rows, sizes, suffix
