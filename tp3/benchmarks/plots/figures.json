@@ -1,5 +1,5 @@
 {
-  "source": "/autofs/unityaccount/cremi/warezqi002/FUnTiDES-lite/tp3/benchmarks/results/tp3_20261112T142957.977461Z_gpu.csv",
+  "source": "tp3/benchmarks/results/tp3_buffered_gpu.csv",
   "figures": [
     "ppm_formats.png",
     "ppm_cpu_gpu.png",
@@ -8,5 +8,5 @@
     "cartes_precision.png",
     "ppm_fsync.png"
   ],
-  "fsync_source": "/autofs/unityaccount/cremi/warezqi002/FUnTiDES-lite/tp3/benchmarks/results/tp3_20261112T145645.556260Z_gpu.csv"
+  "fsync_source": "tp3/benchmarks/results/tp3_fsync_gpu.csv"
 }
