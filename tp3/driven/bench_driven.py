@@ -2,35 +2,58 @@
 """Sorties pilotees (TP3, partie 3, piste 2) : compare plusieurs strategies
 d'ecriture des snapshots a la sortie reguliere "tous les k pas".
 
-Pour chaque scenario : un run de semproxy avec --insitu-extra driven, puis
-lecture du resume de fin de run et du journal des decisions (--driven-file).
+Deux types de resultats, a ne pas confondre (annexe "Methodologie de mesure") :
+  * DECISIONS (nombre de snapshots, octets, pas d'arret) : deterministes, elles
+    sont verifiees identiques d'une repetition a l'autre ;
+  * TEMPS (calcul, ecriture, fsync, cout des indicateurs) : --repeat executions
+    par scenario, la premiere (echauffement) est ecartee si --repeat > 1, puis
+    mediane / min / max. Lus dans le JSON de metriques de semproxy (par phase).
+
+Scenarios : "sans_traitement" (snapshots tous les k pas, sans --insitu-extra :
+reference pour le cout de l'instrumentation), "regulier" (mode pilote sans
+seuil : memes snapshots, avec le calcul des indicateurs), puis roi, evenement,
+adaptatif_<tol>, arret_roi, arret_global, combine.
 
 Sorties dans --out :
-  <scenario>/            snapshots, semproxy.log, driven.csv
-  resume.csv             une ligne par scenario
+  env.json               machine, GPU, systeme de fichiers, commit, compilation
+  runs.csv               une ligne par execution (donnees brutes)
+  resume.csv             une ligne par scenario : decisions + temps (mediane, min, max)
+  <scenario>/driven.csv  journal des decisions (premiere execution)
   driven_decisions.png   max|p| dans la ROI au cours du temps + snapshots ecrits
+Les snapshots sont supprimes apres chaque execution (--keep-snaps pour les garder) :
+leur volume est mesure par semproxy avant suppression.
 
-Exemple (depuis la racine du depot) :
-  python3 tp3/driven/bench_driven.py --out driven_S
-  python3 tp3/driven/bench_driven.py --out driven_M --mesh 40 --interval 20
+Exemples (depuis la racine du depot) :
+  python3 tp3/driven/bench_driven.py --out driven_S                       # decisions
+  python3 tp3/driven/bench_driven.py --out driven_S --repeat 6 --io-sync buffered fsync
+  python3 tp3/driven/bench_driven.py --out driven_M --mesh 40 --interval 20 --repeat 6
 """
 import argparse
-import re
+import json
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tp3" / "benchmarks"))
+import env_info  # noqa: E402
+
+# temps lus dans --metrics-file (secondes) et volumes (octets)
+TIME_KEYS = ["total_s", "run_s", "compute_s", "snapshot_write_s", "fsync_s", "other_processing_s"]
 
 
 def scenarios(a):
-    """(nom, options en plus de --insitu-extra driven)."""
+    """(nom, options en plus de la base ; None = sans --insitu-extra)."""
     roi = ["--driven-roi", a.roi]
     stop = ["--driven-stop", str(a.stop), "--driven-patience", str(a.patience),
             "--driven-check", str(a.check)]
     out = [
+        # reference : sortie reguliere classique, aucun traitement pilote
+        ("sans_traitement", None),
+        # mode pilote sans seuil : memes snapshots, + cout des indicateurs
         ("regulier", []),
         # region d'interet : on n'ecrit que les noeuds de la boite
         ("roi", roi),
@@ -44,9 +67,8 @@ def scenarios(a):
     out += [
         # arret anticipe quand l'onde est passee dans la ROI
         ("arret_roi", roi + ["--driven-trigger", str(a.trigger)] + stop),
-        # piege : meme critere sur tout le domaine -> l'amplitude decroit avec
-        # la distance (1/r) et la simulation s'arrete avant que l'onde
-        # n'atteigne la zone d'interet
+        # meme critere sur tout le domaine : l'amplitude decroit avec la
+        # distance (1/r), l'arret survient avant l'arrivee dans la ROI
         ("arret_global", stop),
         ("combine", roi + ["--driven-trigger", str(a.trigger),
                            "--driven-change", str(a.change[0]),
@@ -55,28 +77,44 @@ def scenarios(a):
     return out
 
 
-def parse_log(text):
-    r = {}
-    m = re.search(r"Driven outputs : (\d+) snapshots written \((\d+) with one every (\d+) steps\), "
-                  r"(\d+) bytes, ROI = (\d+) nodes", text)
-    if m:
-        r.update(snapshots=int(m[1]), snapshots_regulier=int(m[2]), octets=int(m[4]),
-                 noeuds_roi=int(m[5]))
-    m = re.search(r"Driven outputs : (\d+) checks, indicators ([\d.eE+-]+) ms \(([\d.eE+-]+) ms/check\)"
-                  r"(?:, early stop at step (\d+) / (\d+))?", text)
-    if m:
-        r.update(verifications=int(m[1]), indicateurs_ms=float(m[2]), ms_par_verif=float(m[3]),
-                 arret_au_pas=int(m[4]) if m[4] else None)
-    m = re.search(r"Elapsed Kernel Time : ([\d.eE+-]+)", text)
-    if m:
-        r["calcul_s"] = float(m[1])
-    m = re.search(r"Elapsed TotalExe Time : ([\d.eE+-]+)", text)
-    if m:
-        r["total_s"] = float(m[1])
-    m = re.search(r"Elapsed Save Time : ([\d.eE+-]+)", text)
-    if m:
-        r["ecriture_s"] = float(m[1])
-    return r
+def driven_stats(csv):
+    """Decisions lues dans le journal --driven-file."""
+    if not csv.exists():
+        return {}
+    d = pd.read_csv(csv)
+    stop = d[d.reason == "stop"]
+    return dict(snapshots=int(d.written.sum()), verifications=len(d),
+                arret_au_pas=int(stop.step.iloc[0]) if len(stop) else None)
+
+
+def run_one(a, base, name, extra, sync, rep):
+    d = Path(a.out) / name
+    snaps = d / f"snaps_{sync}_{rep}"
+    shutil.rmtree(snaps, ignore_errors=True)
+    metrics = d / f"metrics_{sync}_{rep}.json"
+    cmd = [a.exe] + base + ["--io-sync", sync, "--snap-folder", str(snaps),
+                            "--metrics-file", str(metrics)]
+    if extra is not None:
+        cmd += ["--insitu-extra", "driven"] + extra + ["--driven-file", str(d / f"driven_{sync}_{rep}.csv")]
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    (d / f"semproxy_{sync}_{rep}.log").write_text(res.stdout + res.stderr)
+    if res.returncode != 0:
+        raise SystemExit(f"echec de {name} ({sync}, rep {rep}), voir {d}/semproxy_{sync}_{rep}.log")
+    m = json.loads(metrics.read_text())
+    row = dict(scenario=name, io_sync=sync, rep=rep, steps=m.get("steps"),
+               snapshot_bytes=m.get("snapshot_bytes"), snapshot_count=m.get("snapshot_count"),
+               **{k: m.get(k) for k in TIME_KEYS})
+    # cout des indicateurs, lu dans le resume de fin de run (ms)
+    for line in res.stdout.splitlines():
+        if "indicators" in line and "ms (" in line:
+            row["indicateurs_s"] = float(line.split("indicators")[1].split("ms")[0]) / 1000
+    if extra is not None:
+        row.update(driven_stats(d / f"driven_{sync}_{rep}.csv"))
+    else:
+        row["snapshots"] = m.get("snapshot_count")
+    if not a.keep_snaps:
+        shutil.rmtree(snaps, ignore_errors=True)
+    return row
 
 
 def main():
@@ -94,7 +132,12 @@ def main():
     ap.add_argument("--max-gap", type=int, default=50, help="ecart max entre deux snapshots en adaptatif")
     ap.add_argument("--stop", type=float, default=0.2, help="arret si max|p| < stop * pic")
     ap.add_argument("--patience", type=int, default=10)
-    ap.add_argument("--check", type=int, default=1, help="verification tous les N pas (scenario arret)")
+    ap.add_argument("--check", type=int, default=1, help="verification tous les N pas (scenarios d'arret)")
+    ap.add_argument("--repeat", type=int, default=1,
+                    help="executions par scenario ; >= 6 pour des temps (la 1re est ecartee), 1 suffit pour les decisions")
+    ap.add_argument("--io-sync", nargs="+", default=["buffered"], choices=["buffered", "fsync"],
+                    help="temps vu par l'application (buffered) et/ou temps de persistance (fsync)")
+    ap.add_argument("--keep-snaps", action="store_true", help="garder les snapshots (disque !)")
     ap.add_argument("--only", nargs="*", help="ne lancer que ces scenarios")
     a = ap.parse_args()
 
@@ -103,38 +146,81 @@ def main():
     base = ["--ex", str(a.mesh), "--ey", str(a.mesh), "--ez", str(a.mesh),
             "--timemax", str(a.timemax), "--auto-dt", "--quiet",
             "--boundaries-size", str(a.sponge), "--is-snapshots",
-            "--snap-time-interval", str(a.interval), "--insitu-extra", "driven"]
-    rows = []
-    for name, extra in scenarios(a):
-        if a.only and name not in a.only:
-            continue
-        d = out / name
-        shutil.rmtree(d, ignore_errors=True)
-        d.mkdir(parents=True)
-        cmd = [a.exe] + base + extra + ["--snap-folder", str(d / "snaps"),
-                                        "--driven-file", str(d / "driven.csv")]
-        print(">>>", name, " ".join(extra))
-        res = subprocess.run(cmd, capture_output=True, text=True)
-        (d / "semproxy.log").write_text(res.stdout + res.stderr)
-        if res.returncode != 0:
-            raise SystemExit(f"echec de {name}, voir {d / 'semproxy.log'}")
-        r = dict(scenario=name, options=" ".join(extra), **parse_log(res.stdout))
-        rows.append(r)
+            "--snap-time-interval", str(a.interval)]
+    nature = ("temps : %d executions par scenario%s ; io-sync %s" %
+              (a.repeat, ", 1re ecartee (echauffement)" if a.repeat > 1 else
+               " -> temps NON exploitables (une seule execution)", "/".join(a.io_sync)))
+    env_info.write(out / "env.json", a.exe, note=nature,
+                   config={"mesh": a.mesh, "timemax": a.timemax, "sponge_m": a.sponge,
+                           "interval": a.interval, "roi": a.roi, "trigger": a.trigger,
+                           "change": a.change, "max_gap": a.max_gap, "stop": a.stop,
+                           "patience": a.patience, "check": a.check, "repeat": a.repeat})
+    print(nature)
 
-    df = pd.DataFrame(rows)
-    ref = df.loc[df.scenario == "regulier"]
-    if len(ref):
-        o0 = ref.octets.iloc[0]
-        df["octets_vs_regulier_%"] = 100 * df.octets / o0
-    if "calcul_s" in df and "verifications" in df:
-        df["cout_indicateurs_%"] = 100 * df.indicateurs_ms / 1000 / df.calcul_s
-    df.to_csv(out / "resume.csv", index=False)
-    cols = [c for c in ["scenario", "snapshots", "octets", "octets_vs_regulier_%",
-                        "arret_au_pas", "calcul_s", "ms_par_verif", "cout_indicateurs_%"] if c in df]
-    with pd.option_context("display.width", 200, "display.max_columns", 20):
+    rows = []
+    todo = [(n, e) for n, e in scenarios(a) if not a.only or n in a.only]
+    for name, extra in todo:
+        (out / name).mkdir(parents=True, exist_ok=True)
+        for sync in a.io_sync:
+            for rep in range(a.repeat):
+                print(f">>> {name} [{sync}] {rep + 1}/{a.repeat}", flush=True)
+                rows.append(run_one(a, base, name, extra, sync, rep))
+        # journal de la 1re execution sous un nom stable (figure)
+        first = out / name / f"driven_{a.io_sync[0]}_0.csv"
+        if first.exists():
+            shutil.copy(first, out / name / "driven.csv")
+
+    raw = pd.DataFrame(rows)
+    raw.to_csv(out / "runs.csv", index=False)
+    summary = summarize(raw, a.repeat)
+    summary.to_csv(out / "resume.csv", index=False)
+    show(summary, a.repeat)
+    plot(out, [n for n, e in todo if e is not None], a)
+
+
+def summarize(raw, repeat):
+    """Decisions (verifiees identiques entre repetitions) + temps mediane/min/max."""
+    out = []
+    for (name, sync), g in raw.groupby(["scenario", "io_sync"], sort=False):
+        # Decisions : egalite stricte. Octets : tolerance relative, car l'ordre des
+        # additions paralleles (OpenMP / GPU) change les derniers chiffres de
+        # quelques valeurs, donc la longueur du CSV texte, d'une execution a l'autre.
+        for col in ("snapshots", "arret_au_pas"):
+            if col in g and g[col].nunique(dropna=False) > 1:
+                print(f"ATTENTION : {col} differe entre repetitions pour {name} [{sync}]")
+        b = g.snapshot_bytes.astype(float)
+        if b.max() > 0 and (b.max() - b.min()) / b.max() > 1e-4:
+            print(f"ATTENTION : octets ecrits differents de plus de 0,01 % pour {name} [{sync}]")
+        t = g[g.rep > 0] if repeat > 1 else g      # 1re execution ecartee
+        r = dict(scenario=name, io_sync=sync, n_mesures=len(t),
+                 snapshots=g.snapshots.iloc[0], octets=g.snapshot_bytes.iloc[0],
+                 arret_au_pas=g.arret_au_pas.iloc[0] if "arret_au_pas" in g else None,
+                 pas=g.steps.iloc[0])
+        for k in TIME_KEYS + ["indicateurs_s"]:
+            if k in t and t[k].notna().any():
+                r[f"{k}_med"] = t[k].median()
+                r[f"{k}_min"] = t[k].min()
+                r[f"{k}_max"] = t[k].max()
+        out.append(r)
+    s = pd.DataFrame(out)
+    for sync in s.io_sync.unique():
+        ref = s[(s.io_sync == sync) & (s.scenario == "regulier")]
+        if len(ref):
+            s.loc[s.io_sync == sync, "octets_vs_regulier_%"] = 100 * s.octets / ref.octets.iloc[0]
+    if "indicateurs_s_med" in s:
+        s["cout_indicateurs_%"] = 100 * s.indicateurs_s_med / s.compute_s_med
+    return s
+
+
+def show(s, repeat):
+    cols = [c for c in ["scenario", "io_sync", "snapshots", "octets_vs_regulier_%", "arret_au_pas",
+                        "compute_s_med", "compute_s_min", "compute_s_max", "snapshot_write_s_med",
+                        "fsync_s_med", "cout_indicateurs_%"] if c in s]
+    with pd.option_context("display.width", 220, "display.max_columns", 20):
         print()
-        print(df[cols].to_string(index=False, float_format=lambda x: f"{x:.3g}"))
-    plot(out, [r["scenario"] for r in rows], a)
+        print(s[cols].to_string(index=False, float_format=lambda x: f"{x:.3g}"))
+    if repeat < 2:
+        print("\n(temps issus d'une seule execution : ne pas les presenter comme mesures, utiliser --repeat 6)")
 
 
 def plot(out, names, a):
@@ -142,6 +228,9 @@ def plot(out, names, a):
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
+    names = [n for n in names if (out / n / "driven.csv").exists()]
+    if not names:
+        return
     fig, axes = plt.subplots(len(names), 1, figsize=(9, 2.1 * len(names)), sharex=True)
     if len(names) == 1:
         axes = [axes]

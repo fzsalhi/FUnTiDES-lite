@@ -1308,8 +1308,18 @@ bool SEMproxy::runInSituProcessing(int step)
       char name[256];
       snprintf(name, sizeof(name), "%s/compressed/snapshot_it_%06d.cpm",
                snap_folder_.c_str(), step);
+      // Timed apart and counted with the other snapshot outputs; tp1::finish
+      // closes the file, checks the write and applies --io-sync fsync
+      // (measurement appendix, section 3).
+      const auto w0 = Clock::now();
       std::ofstream f(name, std::ios::binary);
       f.write(reinterpret_cast<const char*>(buf.data()), buf.size());
+      const double fsyncBefore = metrics_.fsync_s;
+      metrics_.snapshot_bytes += tp1::finish(f, name, durable_outputs_, metrics_.fsync_s);
+      const double writeMs =
+          std::chrono::duration<double, std::milli>(Clock::now() - w0).count();
+      const double fsyncMs = (metrics_.fsync_s - fsyncBefore) * 1000;
+      metrics_.snapshot_write_s += writeMs / 1000;
 
       // ---- validation : on reconstruit et on mesure l'erreur
       // (desactivable avec +novalid pour mesurer le cout de la compression seule)
@@ -1330,7 +1340,8 @@ bool SEMproxy::runInSituProcessing(int step)
         compress_out_ << std::setprecision(9);
         compress_out_ << "step,mode,n_nodes,bytes_raw,bytes_cpm,ratio,"
                          "rmse_norm,max_abs_norm,quantize_ms,"
-                         "copy_ms,bounds,amax,n_clipped,host_bytes,impl,identical\n";
+                         "copy_ms,bounds,amax,n_clipped,host_bytes,impl,identical,"
+                         "write_ms,fsync_ms\n";
       }
       compress_out_ << step << ',' << insitu_compress_ << ',' << nbNodes << ','
                     << rawBytes << ',' << buf.size() << ','
@@ -1339,7 +1350,7 @@ bool SEMproxy::runInSituProcessing(int step)
                     << (compress_cfg_.global_bounds ? "global" : "snapshot")
                     << ',' << amaxUsed << ',' << clipped << ',' << hostBytes
                     << ',' << (compress_cfg_.gpu ? "gpu" : "cpu") << ','
-                    << identical << '\n';
+                    << identical << ',' << writeMs << ',' << fsyncMs << '\n';
     }
   }
 
@@ -1526,9 +1537,6 @@ void SEMproxy::steerFromFile(int step)
 //             that is not written differs from the last written one by less
 //             than driven_change_ at every ROI node. Strong wave -> frequent
 //             outputs, weak or no wave -> rare outputs.
-//             (An L2 criterion ||p - p_last|| / ||p|| does not adapt here:
-//             the energy sum p^2 is conserved, a moving pulse changes by a
-//             constant fraction of itself at every step.)
 // Decision:
 //   active   = no trigger, or roi_max >= driven_trigger_        (event)
 //   write if active and one of:
@@ -1537,7 +1545,7 @@ void SEMproxy::steerFromFile(int step)
 //     - snap_time_interval_ steps since last   reason "interval" (max gap)
 //   stop  if driven_stop_ > 0, the event has been seen and roi_max stays
 //         below driven_stop_ * peak for driven_patience_ checks (early stop)
-// Without trigger/change/stop it reproduces the regular "every k steps" output.
+// Without trigger/change/stop the output is the regular "every k steps" one.
 // ---------------------------------------------------------------------------
 bool SEMproxy::drivenOutputs(int step)
 {

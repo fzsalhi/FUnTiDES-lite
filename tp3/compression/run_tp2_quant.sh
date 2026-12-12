@@ -35,8 +35,7 @@ ANALYSE="$ROOT/tp2/benchmarks/archives/analyze_snapshots.py"
 ANALYSE_CPM="$ROOT/tp3/compression/analyse_snapshots_cpm.py"
 COMPARE="$ROOT/tp3/compression/compare_quant.py"
 
-# Bornes globales : suffixe "+global=<amax>" du mode (les options
-# --compress-bounds / --compress-amax sont validees mais ignorees par semproxy).
+# Bornes globales : suffixe "+global=<amax>" du mode de compression.
 # Ne concerne que les modes intN : f16 garde son propre format.
 if [[ $BOUNDS == global ]]; then
   [[ -n $AMAX ]] || { echo "BOUNDS=global demande AMAX=<max|p|>" >&2; exit 1; }
@@ -66,6 +65,18 @@ first=$(echo "$MODES" | awk '{print $1}')
 DT=$(grep -oE 'Time step is [0-9.eE+-]+' "$OUT/run_$first/semproxy.log" | awk '{print $4}')
 [[ -n $DT ]] || { echo "dt introuvable dans $OUT/run_$first/semproxy.log" >&2; exit 1; }
 echo "dt = $DT"
+
+# ---- Environnement et configuration (annexe de mesure, sections 7 et 8).
+# Ce script produit des resultats de PRECISION : ils sont deterministes (meme
+# entree -> memes octets), une execution par mode suffit. Les temps affiches
+# par semproxy dans run_*/semproxy.log ne sont pas des mesures de performance
+# (1 seule execution, sans fsync) : utiliser tp3/benchmarks/bench_p2_timings.py.
+# nombre de pas = nombre d'echantillons d'un sismogramme ("leading_zero_samples=a/N")
+STEPS=$(grep -oE 'leading_zero_samples=[0-9]+/[0-9]+' "$OUT/run_$first/semproxy.log" | head -1 | cut -d/ -f2)
+python3 "$ROOT/tp3/benchmarks/env_info.py" --exe "$SEMPROXY" --out "$OUT/env.json" \
+  --note "precision (deterministe) : 1 execution par mode ; aucun temps a exploiter" \
+  --set "mesh=$MESH" "snap_interval=$INTERVAL" "modes=$MODES" "bounds=$BOUNDS" "amax=$AMAX" \
+        "dt_s=$DT" "steps=${STEPS:-?}" || echo "(env.json non ecrit)" >&2
 
 # ---- 2. Reference : analyse TP2 sur les CSV originaux (identiques d'un run
 #         a l'autre, la quantification ne modifie pas la simulation).
