@@ -467,9 +467,13 @@ void SEMproxy::run()
       else if (stats_mode_ == "hostcopy") computePressureStatisticsHostCopy(i1, step);
       else computePressureStatisticsCPU(i1, step);
     }
+    // Snapshot files written by the in-situ processing are already counted
+    // in snapshot_write_s: they are taken out of other_processing_s.
+    const double writesBefore = metrics_.snapshot_write_s;
     const bool keepRunning = runInSituProcessing(step);
     Kokkos::fence();
-    metrics_.other_processing_s += tp1::seconds(processingStart);
+    metrics_.other_processing_s += tp1::seconds(processingStart) -
+                                   (metrics_.snapshot_write_s - writesBefore);
     if (!keepRunning) break;
     swap(i1, i2);
     std::swap(solverData.m_i1, solverData.m_i2);
@@ -1309,8 +1313,7 @@ bool SEMproxy::runInSituProcessing(int step)
       snprintf(name, sizeof(name), "%s/compressed/snapshot_it_%06d.cpm",
                snap_folder_.c_str(), step);
       // Timed apart and counted with the other snapshot outputs; tp1::finish
-      // closes the file, checks the write and applies --io-sync fsync
-      // (measurement appendix, section 3).
+      // closes the file, checks the write and applies --io-sync fsync.
       const auto w0 = Clock::now();
       std::ofstream f(name, std::ios::binary);
       f.write(reinterpret_cast<const char*>(buf.data()), buf.size());
@@ -1826,10 +1829,13 @@ void SEMproxy::compressSnapshot(int step)
     if (!f)
       throw std::runtime_error("compressSnapshot: write error on " +
                                std::string(binName));
+    metrics_.snapshot_bytes +=
+        tp1::finish(f, binName, durable_outputs_, metrics_.fsync_s);
   }
   const double writeMs = std::chrono::duration<double, std::milli>(
                              std::chrono::steady_clock::now() - tw0)
                              .count();
+  metrics_.snapshot_write_s += writeMs / 1000;
 
   // Size of the CSV snapshot written at the same step (0 if it is absent)
   char csvName[256];
