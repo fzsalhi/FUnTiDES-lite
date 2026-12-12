@@ -1,16 +1,11 @@
 #!/usr/bin/env python3
-"""Environnement de mesure (annexe "Methodologie de mesure", sections 4, 7 et 8).
+"""Environnement de mesure, ecrit dans un env.json a cote des resultats :
+machine (CPU, coeurs, memoire), GPU (nvidia-smi), systeme de fichiers du
+dossier d'ecriture (df -T), hash de commit et modifications non commitees,
+options de compilation (CMakeCache.txt du build de l'executable), variables
+OpenMP et note libre.
 
-Enregistre dans un env.json, a cote des resultats :
-  machine (CPU, coeurs, memoire), GPU (nvidia-smi, ou "aucun"), systeme de
-  fichiers du dossier d'ecriture (df -T), version du code (hash de commit,
-  modifications non commitees), options de compilation (CMakeCache.txt du
-  build de l'executable), variables OpenMP, et une note libre (nature des
-  temps, nombre de repetitions...).
-
-Utilisable comme module (collect / write) ou en ligne de commande :
-  python3 tp3/benchmarks/env_info.py --exe build-openmp/bin/semproxy \
-      --out quant_S/env.json --note "precision : resultats deterministes, 1 execution"
+S'utilise comme module (collect, write) ou en ligne de commande.
 """
 import argparse
 import json

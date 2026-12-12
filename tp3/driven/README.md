@@ -33,12 +33,19 @@ Sans `trigger`, `change` ni `stop`, la sortie est identique octet pour octet à 
 ## Mesures
 
 ```bash
-OMP_NUM_THREADS=4 python3 tp3/driven/bench_driven.py --out driven_S
-OMP_NUM_THREADS=4 python3 tp3/driven/bench_driven.py --out driven_M --mesh 40 --interval 20
-```
-Paramètres par défaut : 3 s, bords absorbants de 400 m, ROI = coin `1500:2000` sur les trois axes (la source est au centre), T = 0,005, tol ∈ {0,05 ; 0,2 ; 0,5}, arrêt à 20 % du pic pendant 10 pas. Le script produit `resume.csv` et `driven_decisions.png` (max\|p\| dans la ROI au cours du temps, avec les snapshots écrits).
+# temps et volumes, configuration de reference (S, M, L ; CPU puis GPU)
+for b in openmp cuda; do for n in 10 15 20; do
+  OMP_NUM_THREADS=4 python3 tp3/driven/bench_driven.py --exe build-$b/bin/semproxy \
+      --out tp3/results/p2/driven_${b}_$n --mesh $n --repeat 6 --io-sync buffered fsync
+done; done
 
-Résultats en S (20³, sortie régulière tous les 10 pas, CPU Intel i5-6200U, OpenMP 4 threads, une exécution) :
+# decisions d'arret anticipe, simulation longue
+OMP_NUM_THREADS=4 python3 tp3/driven/bench_driven.py --out driven_arret --mesh 20 --dt 0 \
+    --timemax 3 --interval 10 --max-gap 50 --patience 10 --repeat 2
+```
+Paramètres par défaut (configuration de référence du projet) : 10 éléments par direction, dt = 0,001 s, 1,5 s, sortie régulière tous les 50 pas, bords absorbants de 400 m, ROI = coin `1500:2000` sur les trois axes (la source est au centre), T = 0,005, tol ∈ {0,05 ; 0,2 ; 0,5} avec un écart maximal de 250 pas, arrêt à 20 % du pic pendant 100 vérifications. En 1,5 s l'onde est encore dans la ROI à la fin du calcul : les scénarios d'arrêt ne s'arrêtent pas, d'où la seconde commande (`--dt 0` = `--auto-dt`). Le script produit `resume.csv` et `driven_decisions.png` (max\|p\| dans la ROI au cours du temps, avec les snapshots écrits).
+
+Résultats des décisions sur la simulation longue (20³, auto-dt, 3 s, sortie régulière tous les 10 pas, une exécution) :
 
 | scénario | snapshots | octets (% du régulier) | arrêt au pas |
 |---|---|---|---|

@@ -9,11 +9,7 @@ trace, en fonction du nombre de bits N :
   (c) l'ecart max du rayon du front d'onde (analyse TP2), en m ;
   (d) l'ecart sur la vitesse du front |dv/v| (analyse TP2), en %.
 Le f16 (16 bits, format flottant) est un point a part, en marqueur creux.
-
-Exemple (depuis la racine du depot) :
-  python3 tp3/compression/plot_bits.py quant_S quant_M quant_L -o bits_vs_conclusions.png
-  python3 tp3/compression/plot_bits.py quant_S quant_S_global --labels "S par snapshot" "S global"
-Ecrit aussi <sortie>.csv : les valeurs tracees (vue tableau).
+Les valeurs tracees sont aussi ecrites dans <sortie>.csv.
 """
 import argparse
 import json
@@ -23,7 +19,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-# Palette categorielle validee (dataviz, ordre fixe) + marqueur par serie
+# couleur et marqueur de chaque serie, dans l'ordre des dossiers
 COLORS = ["#257de0", "#f47230", "#00b894", "#f2a600"]
 MARKERS = ["o", "s", "^", "D"]
 TEXT, TEXT2, GRID = "#191919", "#666666", "#e6e6e6"

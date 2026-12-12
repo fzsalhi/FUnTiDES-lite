@@ -1,16 +1,10 @@
 #!/usr/bin/env python3
-"""Rassemble les donnees brutes de la personne 2 (quantification, sorties
-pilotees) dans tp3/results/p2/, pour les versionner (annexe "Methodologie de
-mesure", section 8 : donnees brutes + script de chaque figure).
+"""Copie les donnees brutes de la quantification et des sorties pilotees
+(dossiers quant_* et driven_*) dans tp3/results/p2/.
 
-Ne copie que les petits fichiers (CSV, JSON, TXT, PNG) : jamais les snapshots
-ni les .cpm. Si un dossier n'a pas d'env.json (resultats produits avant que les
-scripts ne l'ecrivent), un env.json est cree avec la mention "releve a
-posteriori".
-
-Exemple (depuis la racine du depot) :
-  python3 tp3/benchmarks/collect_p2_results.py quant_S quant_M quant_L quant_S_global \
-      driven_S driven_M --figures bits_vs_conclusions.png bornes.png
+Seuls les petits fichiers (CSV, JSON, TXT, PNG) sont copies, jamais les
+snapshots ni les .cpm. Un dossier sans env.json recoit un env.json marque
+"releve a posteriori".
 """
 import argparse
 import shutil
@@ -77,7 +71,6 @@ def main():
                 (dest / "figures").mkdir(parents=True, exist_ok=True)
                 shutil.copy2(f, dest / "figures" / f.name)
                 print(f"{str(f):<18} -> {dest / 'figures' / f.name}")
-    print("\npuis : git add tp3/results/p2 && git status   (verifier qu'aucun gros fichier n'est ajoute)")
 
 
 if __name__ == "__main__":

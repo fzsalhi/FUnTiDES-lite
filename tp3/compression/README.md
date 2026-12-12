@@ -72,18 +72,16 @@ printf 'snap_interval=100\n' > /tmp/steer.txt
 printf 'snap_interval=20\nslice=z:0.0\nsnapshot_now=1\n' > /tmp/steer.txt   # pendant le run
 printf 'stop=1\n' > /tmp/steer.txt                                           # arrêt propre
 
-# Benchmark complet (1 warm-up + 5 répétitions, médiane, 4 threads OpenMP)
-python3 scripts/benchmarks/bench_tp3_compress.py --sizes S --output tp3/compression/bench_compress/S
-python3 scripts/benchmarks/bench_tp3_compress.py --sizes M --runs 3 \
-  --configs baseline,raw+rle,int16+rle,int8+rle,steer_k10 --output tp3/compression/bench_compress/M
+# Benchmark (configuration de reference : 1 warm-up + 5 mesures, buffered et fsync)
+for b in openmp cuda; do
+  python3 scripts/benchmarks/bench_tp3_compress.py --exe build-$b/bin/semproxy \
+    --sizes S,M,L --output tp3/results/compress_$b
+done
 ```
 
-```bash
-python3 scripts/benchmarks/bench_tp3_compress.py --sizes L --runs 3 \
-  --configs baseline,raw+rle,int16+rle,int8+rle,int8+rle_nocsv,steer_k10 --output tp3/compression/bench_compress/L
-```
+Configuration de référence du projet : S = 10³, M = 15³, L = 20³ éléments (ordre 2), dt = 0,001 s, `--timemax 1.5` (1 499 pas), un snapshot tous les 50 pas (30 snapshots), 4 threads OpenMP. Chaque cas est mesuré en `buffered` et en `fsync` ; les fichiers compressés passent par `tp1::finish` et sont comptés dans `snapshot_bytes` et `snapshot_write_s`. Le script écrit `env.json`, `runs.csv` (une ligne par mesure) et `summary.csv` (médiane, min, max, surcoût par rapport à `baseline`).
 
-Maillages : S = 20³, M = 40³, L = 50³ éléments (ordre 2), `--timemax 0.5` (500 pas), un snapshot tous les 50 pas (10 snapshots), 4 threads OpenMP, CPU. S : 5 répétitions ; M et L : 3 répétitions (1 warm-up ignoré, médiane). Les résultats bruts sont dans `tp3/compression/bench_compress/{S,M,L}/`.
+Les résultats de la section 5 ont été obtenus avant cette configuration (S = 20³, M = 40³, L = 50³, `--timemax 0.5`, CPU, médiane seule) ; ils sont dans `tp3/compression/bench_compress/{S,M,L}/`.
 
 ## 5. Résultats
 

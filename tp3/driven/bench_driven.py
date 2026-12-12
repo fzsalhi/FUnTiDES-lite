@@ -1,32 +1,33 @@
 #!/usr/bin/env python3
-"""Sorties pilotees (TP3, partie 3, piste 2) : compare plusieurs strategies
-d'ecriture des snapshots a la sortie reguliere "tous les k pas".
+"""Sorties pilotees : compare plusieurs strategies d'ecriture des snapshots
+a la sortie reguliere "tous les k pas".
 
-Deux types de resultats, a ne pas confondre (annexe "Methodologie de mesure") :
-  * DECISIONS (nombre de snapshots, octets, pas d'arret) : deterministes, elles
-    sont verifiees identiques d'une repetition a l'autre ;
-  * TEMPS (calcul, ecriture, fsync, cout des indicateurs) : --repeat executions
-    par scenario, la premiere (echauffement) est ecartee si --repeat > 1, puis
-    mediane / min / max. Lus dans le JSON de metriques de semproxy (par phase).
+Resultats :
+  * decisions (nombre de snapshots, octets, pas d'arret), comparees entre
+    repetitions ;
+  * temps par phase (calcul, ecriture, fsync, indicateurs) lus dans le JSON
+    --metrics-file : --repeat executions par scenario, premiere execution
+    ecartee si --repeat > 1, mediane / min / max.
 
-Scenarios : "sans_traitement" (snapshots tous les k pas, sans --insitu-extra :
-reference pour le cout de l'instrumentation), "regulier" (mode pilote sans
-seuil : memes snapshots, avec le calcul des indicateurs), puis roi, evenement,
-adaptatif_<tol>, arret_roi, arret_global, combine.
+Par defaut, configuration de reference du projet : S = 10 elements par
+direction, dt = 0,001 s fixe, timemax = 1,5 s, un snapshot tous les 50 pas.
+Sur cette duree l'onde est encore dans la ROI a la fin du calcul : les
+scenarios d'arret anticipe ne s'arretent pas. Pour etudier les decisions
+d'arret, allonger la simulation (par exemple --mesh 20 --dt 0 --timemax 3).
+
+Scenarios : sans_traitement (snapshots tous les k pas, sans --insitu-extra),
+regulier (mode pilote sans seuil : memes snapshots, avec le calcul des
+indicateurs), roi, evenement, adaptatif_<tol>, arret_roi, arret_global,
+combine.
 
 Sorties dans --out :
   env.json               machine, GPU, systeme de fichiers, commit, compilation
-  runs.csv               une ligne par execution (donnees brutes)
+  runs.csv               une ligne par execution
   resume.csv             une ligne par scenario : decisions + temps (mediane, min, max)
   <scenario>/driven.csv  journal des decisions (premiere execution)
-  driven_decisions.png   max|p| dans la ROI au cours du temps + snapshots ecrits
-Les snapshots sont supprimes apres chaque execution (--keep-snaps pour les garder) :
+  driven_decisions.png   max|p| dans la ROI au cours du temps et snapshots ecrits
+Les snapshots sont supprimes apres chaque execution, sauf avec --keep-snaps ;
 leur volume est mesure par semproxy avant suppression.
-
-Exemples (depuis la racine du depot) :
-  python3 tp3/driven/bench_driven.py --out driven_S                       # decisions
-  python3 tp3/driven/bench_driven.py --out driven_S --repeat 6 --io-sync buffered fsync
-  python3 tp3/driven/bench_driven.py --out driven_M --mesh 40 --interval 20 --repeat 6
 """
 import argparse
 import json
@@ -121,37 +122,39 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--exe", default=str(ROOT / "build-openmp/bin/semproxy"))
     ap.add_argument("--out", default="driven_runs")
-    ap.add_argument("--mesh", type=int, default=20, help="elements par direction (S=20, M=40, L=50)")
-    ap.add_argument("--timemax", type=float, default=3.0)
+    ap.add_argument("--mesh", type=int, default=10, help="elements par direction (S=10, M=15, L=20)")
+    ap.add_argument("--timemax", type=float, default=1.5)
+    ap.add_argument("--dt", type=float, default=0.001, help="pas de temps (s) ; 0 = --auto-dt (CFL)")
     ap.add_argument("--sponge", type=float, default=400, help="bords absorbants (m), pour que l'onde sorte")
-    ap.add_argument("--interval", type=int, default=10, help="k de la sortie reguliere")
+    ap.add_argument("--interval", type=int, default=50, help="k de la sortie reguliere")
     ap.add_argument("--roi", default="1500:2000,1500:2000,1500:2000", help="region d'interet x0:x1,y0:y1,z0:z1")
     ap.add_argument("--trigger", type=float, default=0.005, help="seuil d'evenement sur max|p| dans la ROI")
     ap.add_argument("--change", type=float, nargs="+", default=[0.05, 0.2, 0.5],
                     help="seuils adaptatifs sur max|p - p_dernier| (un scenario par valeur)")
-    ap.add_argument("--max-gap", type=int, default=50, help="ecart max entre deux snapshots en adaptatif")
+    ap.add_argument("--max-gap", type=int, default=250, help="ecart max entre deux snapshots en adaptatif")
     ap.add_argument("--stop", type=float, default=0.2, help="arret si max|p| < stop * pic")
-    ap.add_argument("--patience", type=int, default=10)
+    ap.add_argument("--patience", type=int, default=100, help="verifications consecutives sous le seuil")
     ap.add_argument("--check", type=int, default=1, help="verification tous les N pas (scenarios d'arret)")
     ap.add_argument("--repeat", type=int, default=1,
-                    help="executions par scenario ; >= 6 pour des temps (la 1re est ecartee), 1 suffit pour les decisions")
+                    help="executions par scenario (la 1re est ecartee si > 1)")
     ap.add_argument("--io-sync", nargs="+", default=["buffered"], choices=["buffered", "fsync"],
                     help="temps vu par l'application (buffered) et/ou temps de persistance (fsync)")
-    ap.add_argument("--keep-snaps", action="store_true", help="garder les snapshots (disque !)")
+    ap.add_argument("--keep-snaps", action="store_true", help="conserver les snapshots")
     ap.add_argument("--only", nargs="*", help="ne lancer que ces scenarios")
     a = ap.parse_args()
 
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     base = ["--ex", str(a.mesh), "--ey", str(a.mesh), "--ez", str(a.mesh),
-            "--timemax", str(a.timemax), "--auto-dt", "--quiet",
+            "--timemax", str(a.timemax), "--quiet",
             "--boundaries-size", str(a.sponge), "--is-snapshots",
             "--snap-time-interval", str(a.interval)]
+    base += ["--dt", str(a.dt)] if a.dt > 0 else ["--auto-dt"]
     nature = ("temps : %d executions par scenario%s ; io-sync %s" %
               (a.repeat, ", 1re ecartee (echauffement)" if a.repeat > 1 else
-               " -> temps NON exploitables (une seule execution)", "/".join(a.io_sync)))
+               "", "/".join(a.io_sync)))
     env_info.write(out / "env.json", a.exe, note=nature,
-                   config={"mesh": a.mesh, "timemax": a.timemax, "sponge_m": a.sponge,
+                   config={"mesh": a.mesh, "timemax": a.timemax, "dt": a.dt or "auto", "sponge_m": a.sponge,
                            "interval": a.interval, "roi": a.roi, "trigger": a.trigger,
                            "change": a.change, "max_gap": a.max_gap, "stop": a.stop,
                            "patience": a.patience, "check": a.check, "repeat": a.repeat})
@@ -187,10 +190,10 @@ def summarize(raw, repeat):
         # quelques valeurs, donc la longueur du CSV texte, d'une execution a l'autre.
         for col in ("snapshots", "arret_au_pas"):
             if col in g and g[col].nunique(dropna=False) > 1:
-                print(f"ATTENTION : {col} differe entre repetitions pour {name} [{sync}]")
+                print(f"{col} different entre repetitions : {name} [{sync}]")
         b = g.snapshot_bytes.astype(float)
         if b.max() > 0 and (b.max() - b.min()) / b.max() > 1e-4:
-            print(f"ATTENTION : octets ecrits differents de plus de 0,01 % pour {name} [{sync}]")
+            print(f"octets ecrits differents de plus de 0,01 % entre repetitions : {name} [{sync}]")
         t = g[g.rep > 0] if repeat > 1 else g      # 1re execution ecartee
         r = dict(scenario=name, io_sync=sync, n_mesures=len(t),
                  snapshots=g.snapshots.iloc[0], octets=g.snapshot_bytes.iloc[0],
@@ -219,8 +222,6 @@ def show(s, repeat):
     with pd.option_context("display.width", 220, "display.max_columns", 20):
         print()
         print(s[cols].to_string(index=False, float_format=lambda x: f"{x:.3g}"))
-    if repeat < 2:
-        print("\n(temps issus d'une seule execution : ne pas les presenter comme mesures, utiliser --repeat 6)")
 
 
 def plot(out, names, a):

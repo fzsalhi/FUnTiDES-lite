@@ -1,29 +1,24 @@
 #!/usr/bin/env python3
-"""Campagne de TEMPS de la quantification (TP3 partie 2a), selon l'annexe
-"Methodologie de mesure". A lancer sur la machine GPU (build CUDA) ; sur CPU
-le script marche aussi, mais env.json le signale (pas de transferts GPU-hote).
+"""Temps de la quantification in-situ (CPU et GPU) pour les tailles S, M, L.
 
-Pour chaque taille (S, M, L) et chaque configuration :
-  sans_sortie   aucun snapshot           -> temps de calcul de reference
-  snapshots     snapshots CSV seuls      -> cout des sorties ; sur GPU, l'ecart
-                                            de compute_s avec sans_sortie montre
-                                            le retour des pages UVM vers le GPU
-  int8, int8+gpu, int16, int16+gpu (+novalid, --compress-no-csv 1)
-                -> cout de la quantification CPU vs GPU, octets lus par l'hote
---repeat executions par configuration (la 1re est ecartee : initialisation
-CUDA/Kokkos, cache froid), en --io-sync buffered et/ou fsync. Mediane, min, max.
+Configuration de reference du projet : S/M/L = 10/15/20 elements par
+direction, dt = 0,001 s fixe, timemax = 1,5 s, un snapshot tous les 50 pas.
 
-Temps par phase lus dans le JSON --metrics-file (compute_s, snapshot_write_s,
-fsync_s, other_processing_s, total_s) et, pour la quantification, dans
-compress_stats.csv (quantize_ms, copy_ms, write_ms, fsync_ms, host_bytes ;
-1re ligne de chaque run ecartee : premier lancement de kernel).
+Configurations :
+  sans_sortie   aucun snapshot (temps de calcul de reference)
+  snapshots     snapshots CSV seuls ; l'ecart de compute_s avec sans_sortie
+                inclut le retour des pages UVM vers le GPU apres une sortie
+  int8, int8+gpu, int16, int16+gpu
+                quantification (+novalid, --compress-no-csv 1)
 
-Sorties dans --out : env.json, runs.csv (brut, une ligne par execution),
-resume.csv (mediane / min / max par configuration).
+Chaque configuration est executee --repeat fois en --io-sync buffered et/ou
+fsync ; la premiere execution est ecartee. Les temps par phase viennent du
+JSON --metrics-file (compute_s, snapshot_write_s, fsync_s, other_processing_s,
+total_s) et de compress_stats.csv (quantize_ms, copy_ms, write_ms, fsync_ms,
+host_bytes ; premiere ligne de chaque execution ecartee).
 
-Exemples (depuis la racine du depot) :
-  python3 tp3/benchmarks/bench_p2_timings.py --exe build-cuda/bin/semproxy --out tp3/results/p2/timings_gpu
-  python3 tp3/benchmarks/bench_p2_timings.py --sizes S --repeat 3 --io-sync buffered --out /tmp/essai
+Sorties dans --out : env.json, runs.csv (une ligne par execution),
+resume.csv (mediane, min, max par configuration).
 """
 import argparse
 import json
@@ -38,14 +33,14 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import env_info  # noqa: E402
 
-# Configurations de reference du groupe (meme maillage que les autres parties)
-SIZES = {"S": (20, 5), "M": (40, 10), "L": (50, 13)}   # elements/direction, intervalle snapshots
+# elements par direction
+SIZES = {"S": 10, "M": 15, "L": 20}
 CONFIGS = ["sans_sortie", "snapshots", "int8", "int8+gpu", "int16", "int16+gpu"]
 TIME_KEYS = ["total_s", "run_s", "compute_s", "snapshot_write_s", "fsync_s", "other_processing_s"]
 
 
 def run_one(a, size, config, sync, rep):
-    n, interval = SIZES[size]
+    n = SIZES[size]
     d = Path(a.out) / size / config.replace("+", "_")
     d.mkdir(parents=True, exist_ok=True)
     tag = f"{sync}_{rep}"
@@ -53,9 +48,9 @@ def run_one(a, size, config, sync, rep):
     shutil.rmtree(snaps, ignore_errors=True)
     metrics = d / f"metrics_{tag}.json"
     cmd = [a.exe, "--ex", str(n), "--ey", str(n), "--ez", str(n), "--timemax", str(a.timemax),
-           "--auto-dt", "--quiet", "--io-sync", sync, "--metrics-file", str(metrics)]
+           "--dt", str(a.dt), "--quiet", "--io-sync", sync, "--metrics-file", str(metrics)]
     if config != "sans_sortie":
-        cmd += ["--is-snapshots", "--snap-time-interval", str(interval), "--snap-folder", str(snaps)]
+        cmd += ["--is-snapshots", "--snap-time-interval", str(a.interval), "--snap-folder", str(snaps)]
     if config.startswith("int"):
         cmd += ["--insitu-compress", f"{config}+novalid", "--compress-no-csv", "1"]
     res = subprocess.run(cmd, capture_output=True, text=True)
@@ -110,24 +105,23 @@ def main():
     ap.add_argument("--out", default="tp3/results/p2/timings")
     ap.add_argument("--sizes", nargs="+", default=list(SIZES), choices=list(SIZES))
     ap.add_argument("--configs", nargs="+", default=CONFIGS, choices=CONFIGS)
-    ap.add_argument("--timemax", type=float, default=0.5)
+    ap.add_argument("--timemax", type=float, default=1.5)
+    ap.add_argument("--dt", type=float, default=0.001)
+    ap.add_argument("--interval", type=int, default=50, help="pas entre deux snapshots")
     ap.add_argument("--repeat", type=int, default=6, help="executions par configuration (la 1re est ecartee)")
     ap.add_argument("--io-sync", nargs="+", default=["buffered", "fsync"], choices=["buffered", "fsync"])
     ap.add_argument("--keep-snaps", action="store_true")
     a = ap.parse_args()
-    if a.repeat < 6:
-        print(f"note : --repeat {a.repeat} < 6 -> moins de 5 mesures retenues (annexe : au moins 5)")
 
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     info = env_info.write(out / "env.json", a.exe,
-                          note=f"temps : {a.repeat} executions/config, 1re ecartee ; io-sync {'/'.join(a.io_sync)} ; "
-                               "lectures/ecritures sur le systeme de fichiers indique",
+                          note=f"temps : {a.repeat} executions par configuration, 1re ecartee ; "
+                               f"io-sync {'/'.join(a.io_sync)}",
                           config={"sizes": {s: SIZES[s] for s in a.sizes}, "timemax": a.timemax,
-                                  "configs": a.configs, "repeat": a.repeat})
+                                  "dt": a.dt, "interval": a.interval, "configs": a.configs, "repeat": a.repeat})
     if info["gpu"] == "aucun":
-        print("ATTENTION : pas de GPU detecte -> mesures CPU (backend OpenMP), a indiquer dans le rapport ;"
-              " les transferts GPU-hote n'existent pas")
+        print("aucun GPU detecte : backend CPU, sans transferts GPU-hote")
 
     rows = []
     for size in a.sizes:
@@ -136,7 +130,7 @@ def main():
                 for rep in range(a.repeat):
                     print(f">>> {size} {config} [{sync}] {rep + 1}/{a.repeat}", flush=True)
                     rows.append(run_one(a, size, config, sync, rep))
-                    pd.DataFrame(rows).to_csv(out / "runs.csv", index=False)   # sauvegarde au fil de l'eau
+                    pd.DataFrame(rows).to_csv(out / "runs.csv", index=False)
     raw = pd.DataFrame(rows)
     s = summarize(raw, a.repeat)
     s.to_csv(out / "resume.csv", index=False)
@@ -145,7 +139,7 @@ def main():
                         "fsync_s_med", "surcout_total_%"] if c in s]
     with pd.option_context("display.width", 240, "display.max_columns", 20):
         print(s[cols].to_string(index=False, float_format=lambda x: f"{x:.3g}"))
-    print(f"\n{out / 'runs.csv'} (brut), {out / 'resume.csv'} (mediane/min/max), {out / 'env.json'}")
+    print(f"\n{out / 'runs.csv'}, {out / 'resume.csv'}, {out / 'env.json'}")
 
 
 if __name__ == "__main__":

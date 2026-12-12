@@ -1,4 +1,4 @@
-# TP3, personne 2 : protocole de mesure
+# TP3 : protocole de mesure de la quantification et des sorties pilotées
 
 Ce document applique l'annexe « Méthodologie de mesure » à la quantification (partie 2a) et aux sorties pilotées (partie 3, piste 2). Pour chaque résultat, il indique sur quelle machine il a été obtenu, avec quelle configuration et quel type de temps, et comment le régénérer.
 
@@ -7,50 +7,50 @@ Ce document applique l'annexe « Méthodologie de mesure » à la quantification
 | Nature | Exemples | Dépend de la machine ? | Protocole |
 |---|---|---|---|
 | **Précision / décisions** | erreur de quantification, conclusions TP2 selon le nombre de bits, bornes globales, nombre de snapshots et octets des sorties pilotées, pas d'arrêt | non : à part les derniers chiffres des valeurs, qui dépendent de l'ordre des additions parallèles, le résultat est le même d'une exécution à l'autre | 1 exécution suffit ; `bench_driven.py --repeat n` vérifie que les décisions sont identiques entre répétitions |
-| **Temps** | coût de la quantification CPU / GPU, octets lus par l'hôte, coût des indicateurs pilotés, écriture et fsync | oui | au moins 6 exécutions par configuration, la 1re écartée, médiane + min/max, en `buffered` **et** en `fsync`, sur la machine GPU (§7 de l'annexe) |
+| **Temps** | coût de la quantification CPU / GPU, octets lus par l'hôte, coût des indicateurs pilotés, écriture et fsync | oui | au moins 6 exécutions par configuration, la 1re écartée, médiane + min/max, en `buffered` **et** en `fsync`, sur jessica (§7 de l'annexe) |
 
-Les temps affichés dans les logs des runs de précision (`run_tp2_quant.sh`, `bench_driven.py` sans `--repeat`) ne sont **pas** des mesures de performance : une seule exécution, sur portable, sans fsync.
+Les temps affichés dans les logs des runs de précision (`run_tp2_quant.sh`, `bench_driven.py` sans `--repeat`) ne sont **pas** des mesures de performance : une seule exécution, sur CPU, sans fsync.
 
-## 2. Machines
+## 2. Machine de référence
 
-| | Portable (résultats de précision) | `hayt` (campagne de temps) |
-|---|---|---|
-| CPU | Intel Core i5-6200U, 2 cœurs / 4 threads | *à relever : `env.json`* |
-| Mémoire | 7,6 Gio | *à relever* |
-| GPU | aucun → build CPU, backend Kokkos **OpenMP**, 4 threads | NVIDIA RTX 4000 Ada (*à confirmer : `nvidia-smi`*) |
-| Système de fichiers | ext4, disque local (`/dev/sda3`) | *à relever : `df -T`* |
-| Compilation | Release, `-O3 -march=native`, gcc 13.3, `USE_KOKKOS=ON`, `ENABLE_CUDA=OFF` | Release, CUDA, `nvcc_wrapper` `sm_89` (README_TP2 §3.2) |
+Toutes les campagnes du projet (TP1, TP2, TP3) se font sur la même machine, **jessica** :
 
-Chaque dossier de résultats contient un `env.json` (écrit par `tp3/benchmarks/env_info.py`) : machine, GPU, système de fichiers, **hash de commit**, options CMake, variables OpenMP, nature des temps.
+| | jessica |
+|---|---|
+| CPU | Intel Core Ultra 9 285 |
+| GPU | NVIDIA RTX 4000 Ada (pilote 620.70.06) |
+| Exécutables | `build-openmp` (backend Kokkos OpenMP, `OMP_NUM_THREADS=4`) et `build-cuda` (`nvcc_wrapper`, `sm_89`, README_TP2 §3.2), compilés depuis le même commit |
+| Système de fichiers, mémoire, version CUDA | relevés dans l'`env.json` de chaque dossier de résultats |
 
-**Sur CPU, les transferts GPU ↔ hôte n'existent pas** : les données sont déjà en mémoire hôte. Sur GPU, la quantification CPU fait migrer tout le champ (4 octets/nœud) vers l'hôte, alors que `+gpu` ne rapatrie que le résultat (1 ou 2 octets/nœud), et les indicateurs pilotés ne rapatrient que 2 nombres. Ce sont ces écarts que la campagne `hayt` doit chiffrer.
+Chaque dossier de résultats contient un `env.json` (écrit par `tp3/benchmarks/env_info.py`) : machine, GPU, système de fichiers (`df -T`), **hash de commit**, options CMake, variables OpenMP, nature des temps.
 
-## 3. Configurations (§7 de l'annexe)
+**Sur CPU, les transferts GPU ↔ hôte n'existent pas** : les données sont déjà en mémoire hôte. Sur GPU, la quantification CPU fait migrer tout le champ (4 octets/nœud) vers l'hôte, alors que `+gpu` ne rapatrie que le résultat (1 ou 2 octets/nœud), et les indicateurs pilotés ne rapatrient que 2 nombres. La campagne GPU mesure ces écarts.
 
-Domaine 2000 m × 2000 m × 2000 m, ordre 2, `--auto-dt`. Tailles du groupe : 20 / 40 / 50 éléments par direction (`SIZES` de `bench_tp3_compress.py`).
+## 3. Configuration de référence (§7 de l'annexe)
 
-| Nom | Éléments | Nœuds | dt (s) | Pas (quantification, 0,5 s) | Intervalle snapshots | Snapshots CSV (volume, 1 run) | Mémoire GPU |
-|---|---|---|---|---|---|---|---|
-| S | 20³ | 68 921 | 0,00963 | 52 | 5 | 11 (18,6 Mo) | *à relever* |
-| M | 40³ | 531 441 | 0,00482 | 104 | 10 | 11 (139 Mo) | *à relever* |
-| L | 50³ | 1 030 301 | 0,00385 | 130 | 13 | 10 (232 Mo) | *à relever* |
+Identique du TP1 au TP3 : domaine 2000 m × 2000 m × 2000 m, ordre 2, maillage cartésien, makutu, SEM, **dt = 0,001 s fixe**, **timemax = 1,5 s**, **un snapshot tous les 50 pas**, récepteurs `data/receivers.csv`, slice XY à z = 1000 m.
 
-Sorties pilotées : mêmes maillages, mais **3 s** et des **bords absorbants de 400 m** (S : 311 pas, intervalle 10 ; M : 623 pas, intervalle 20). Volume de la sortie régulière en M : 32 snapshots, 461 Mo.
+| Nom | Éléments | Nœuds | Pas | Snapshots |
+|---|---|---|---|---|
+| S | 10³ | 9 261 | 1 499 | 30 |
+| M | 15³ | 29 791 | 1 499 | 30 |
+| L | 20³ | 68 921 | 1 499 | 30 |
 
-**Écarts aux configurations des TP précédents, et pourquoi :**
-- *Quantification* : un snapshot environ toutes les 0,05 s de temps physique (5 / 10 / 13 pas), pour que la régression de la vitesse du front ait au moins 3 points avant que le front atteigne 0,8 × le rayon du domaine. Avec un snapshot tous les 50 pas, il n'y en avait que 2, et la vitesse était indéfinie.
-- *Sorties pilotées* : il faut que l'onde puisse quitter la zone d'intérêt. Sans bords absorbants, les réflexions maintiennent l'amplitude et l'arrêt anticipé n'a pas de sens. 3 s laissent le temps à l'onde d'arriver dans le coin (≈ 0,6 s) puis de s'atténuer.
-- La L n'a été lancée qu'avec 5 modes en un seul passage (place disque) : les points int4 et int12 viennent d'un premier passage interrompu, avec les mêmes paramètres (même dt, 10 snapshots).
+Protocole des temps : 1 exécution de chauffe écartée + 5 mesures, médiane et min/max, en `buffered` et en `fsync`.
+
+**Écarts à la configuration de référence, et pourquoi :**
+- *Sorties pilotées* : des bords absorbants de 400 m sont ajoutés (`--boundaries-size 400`) pour que l'onde puisse quitter le domaine. Même ainsi, en 1,5 s l'onde est encore dans la zone d'intérêt à la fin du calcul : les scénarios d'arrêt anticipé ne s'arrêtent pas dans la configuration de référence. L'étude des décisions d'arrêt se fait à part, sur une simulation plus longue (`--mesh 20 --dt 0 --timemax 3`) : c'est un résultat de décisions, pas de temps.
+- *Bornes globales* : `AMAX` doit être le max|p| de la simulation de référence de même taille (`max_abs` de `erreurs.csv`).
 
 ## 4. Résultats, scripts et nature des temps
 
 | Résultat | Script | Données brutes (`tp3/results/p2/`) | Nature |
 |---|---|---|---|
 | Bits → conclusions TP2 (`bits_vs_conclusions.png`) | `tp3/compression/run_tp2_quant.sh`, puis `tp3/compression/plot_bits.py` | `quant_S`, `quant_M`, `quant_L` | précision, 1 exécution |
-| Bornes globales (`bornes.png`) | idem avec `BOUNDS=global AMAX=2.23` | `quant_S_global` | précision, 1 exécution |
-| Sorties pilotées : décisions (`driven_decisions.png`, `resume.csv`) | `tp3/driven/bench_driven.py` | `driven_S`, `driven_M` | décisions, vérifiées identiques entre répétitions |
-| Sorties pilotées : temps | `tp3/driven/bench_driven.py --repeat 6 --io-sync buffered fsync` | *à produire sur `hayt`* | temps, 5 mesures retenues |
-| Quantification CPU / GPU : temps, octets lus par l'hôte | `tp3/benchmarks/bench_p2_timings.py` | *à produire sur `hayt`* | temps, 5 mesures retenues, buffered + fsync |
+| Bornes globales (`bornes.png`) | idem avec `BOUNDS=global AMAX=…` | `quant_S_global` | précision, 1 exécution |
+| Sorties pilotées : décisions d'arrêt | `tp3/driven/bench_driven.py --mesh 20 --dt 0 --timemax 3` | `driven_arret` | décisions, vérifiées identiques entre répétitions |
+| Sorties pilotées : temps et volumes | `tp3/driven/bench_driven.py --repeat 6 --io-sync buffered fsync` | `driven_<backend>_<n>` | temps, 5 mesures retenues |
+| Quantification CPU / GPU : temps, octets lus par l'hôte | `tp3/benchmarks/bench_p2_timings.py` | `timings_<backend>` | temps, 5 mesures retenues, buffered + fsync |
 
 Ce que mesure `bench_p2_timings.py`, par phase (§6 de l'annexe), à partir du JSON `--metrics-file` de semproxy et de `compress_stats.csv` :
 - `compute_s` de la configuration `sans_sortie` comparé à celui de `snapshots` : sur GPU, l'écart montre le **retour des pages UVM** au pas qui suit une sortie (§2) ;
@@ -63,25 +63,37 @@ Le coût de l'instrumentation des sorties pilotées se lit en comparant `sans_tr
 
 ## 5. Régénérer et versionner
 
-```bash
-# précision (portable ou n'importe quelle machine)
-OUT=quant_S INTERVAL=5 bash tp3/compression/run_tp2_quant.sh
-python3 tp3/compression/plot_bits.py quant_S quant_M quant_L -o bits_vs_conclusions.png
-OMP_NUM_THREADS=4 python3 tp3/driven/bench_driven.py --out driven_M --mesh 40 --interval 20
+Sur jessica, depuis la racine du dépôt, avec `OMP_NUM_THREADS=4` :
 
-# temps (hayt, build CUDA, machine réservée)
-python3 tp3/benchmarks/bench_p2_timings.py --exe build-cuda/bin/semproxy --out tp3/results/p2/timings_gpu
-python3 tp3/driven/bench_driven.py --exe build-cuda/bin/semproxy --out tp3/results/p2/driven_M_temps \
-    --mesh 40 --interval 20 --repeat 6 --io-sync buffered fsync
+```bash
+# précision (CPU)
+for t in S:10 M:15 L:20; do
+  MESH="--ex ${t#*:} --ey ${t#*:} --ez ${t#*:} --dt 0.001 --timemax 1.5" INTERVAL=50 \
+  OUT=quant_${t%:*} bash tp3/compression/run_tp2_quant.sh
+done
+python3 tp3/compression/plot_bits.py quant_S quant_M quant_L -o bits_vs_conclusions.png
+
+# temps (CPU puis GPU)
+for b in openmp cuda; do
+  python3 tp3/benchmarks/bench_p2_timings.py --exe build-$b/bin/semproxy --out tp3/results/p2/timings_$b
+  for n in 10 15 20; do
+    python3 tp3/driven/bench_driven.py --exe build-$b/bin/semproxy --out tp3/results/p2/driven_${b}_$n \
+        --mesh $n --repeat 6 --io-sync buffered fsync
+  done
+done
+
+# décisions d'arrêt anticipé (simulation longue, hors configuration de référence)
+python3 tp3/driven/bench_driven.py --out driven_arret --mesh 20 --dt 0 --timemax 3 \
+    --interval 10 --max-gap 50 --patience 10 --repeat 2
 
 # rassembler les données brutes (petits fichiers seulement) et les versionner
-python3 tp3/benchmarks/collect_p2_results.py quant_S quant_M quant_L quant_S_global driven_S driven_M \
+python3 tp3/benchmarks/collect_p2_results.py quant_S quant_M quant_L quant_S_global driven_arret \
     --figures bits_vs_conclusions.png bornes.png
 git add tp3/results/p2
 ```
 
 ## 6. Limites connues
 
-- Les résultats de précision et de décisions ont été obtenus sur CPU. Ils ne dépendent pas de la machine, aux derniers chiffres près.
+- Les résultats de précision et de décisions sont obtenus sur CPU. Ils ne dépendent pas de la machine, aux derniers chiffres près.
 - Le hash de commit des résultats produits avant l'ajout d'`env.json` est celui de la collecte (`env.json` marqué « relevé a posteriori »).
 - Les lectures des scripts d'analyse ad-hoc (`analyze_snapshots.py`) se font juste après l'écriture : elles sont **à chaud** (servies par le cache). Leurs temps ne sont pas exploités ici.

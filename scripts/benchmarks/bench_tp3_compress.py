@@ -1,35 +1,50 @@
 #!/usr/bin/env python3
-"""TP3 (person 3) benchmark: in-situ compression (RLE/delta) and steering.
+"""TP3 benchmark: in-situ lossless compression (RLE / delta) and steering.
 
-For each mesh size and each configuration, semproxy is run `warmups` times
-(ignored) then `runs` times; the table reports the median of each metric.
-Method aligned with benchmark_tp3_visu.py: 1 warm-up, >= 5 runs, medians.
+Reference configuration of the project: S/M/L = 10/15/20 elements per
+direction, dt = 0.001 s (fixed), timemax = 1.5 s, one snapshot every 50 steps.
+
+Every (size, configuration, io-sync) case is run `warmups` times (discarded)
+then `runs` times. Phase times come from the --metrics-file JSON of semproxy
+(compute_s, snapshot_write_s, fsync_s, other_processing_s, total_s);
+compression ratios and errors come from the --compress-file CSV.
+
+Outputs in --output:
+  env.json      machine, GPU, file system, commit, build options
+  runs.csv      one line per measured run (raw data)
+  summary.csv   median, min and max per case, overhead vs baseline
 """
 import argparse
 import csv
+import json
 import os
 import re
 import shutil
-import statistics
 import subprocess
 import sys
 from pathlib import Path
 
-SIZES = {"S": 20, "M": 40, "L": 50}
+import pandas as pd
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tp3" / "benchmarks"))
+import env_info  # noqa: E402
+
+SIZES = {"S": 10, "M": 15, "L": 20}
 COMPRESS = ["raw+rle", "f16+rle", "int16+rle", "int8+rle", "int8+delta+rle"]
 STEER_K = [1, 10, 100]
 NOCSV = "int8+rle_nocsv"  # int8+rle, compressed snapshots replace the CSV
 
-RE_KERNEL = re.compile(r"Elapsed Kernel Time : ([0-9.eE+-]+)")
-RE_OUTPUT = re.compile(r"Elapsed Output Time : ([0-9.eE+-]+)")
 RE_STEER = re.compile(r"Steering : (\d+) reads .*total ([0-9.eE+-]+) ms")
 RE_SISMO = re.compile(
     r"\[compress-sismo\] rcv=0 .* ratio=([0-9.eE+-]+) rmse_norm=([0-9.eE+-]+)")
 
-COLUMNS = ["size", "config", "kernel_s", "output_s", "snap_ratio",
-           "stored_bytes", "csv_bytes", "compress_ms", "write_ms",
-           "rmse_norm_max", "dvar_rel_max", "sismo_ratio", "sismo_rmse_norm",
-           "steer_reads", "steer_ms"]
+TIME_KEYS = ["total_s", "run_s", "compute_s", "snapshot_write_s", "fsync_s",
+             "other_processing_s"]
+METRICS = TIME_KEYS + ["snapshot_bytes", "snap_ratio", "stored_bytes",
+                       "csv_bytes", "compress_ms", "write_ms", "rmse_norm_max",
+                       "dvar_rel_max", "sismo_ratio", "sismo_rmse_norm",
+                       "steer_reads", "steer_ms"]
 
 
 def read_compress(path):
@@ -48,33 +63,42 @@ def read_compress(path):
     return s
 
 
-def run_one(exe, n, config, work, timemax, interval, threads):
+def run_one(a, size, config, sync, tag, work):
+    n = SIZES[size]
     snap = work / "snaps"
-    if snap.exists():
-        shutil.rmtree(snap)
+    shutil.rmtree(snap, ignore_errors=True)
     snap.mkdir(parents=True)
     cmp_csv = work / "compress.csv"
+    metrics = work / "metrics.json"
     ctl = work / "steer.txt"
-    cmd = [str(exe), "--ex", str(n), "--ey", str(n), "--ez", str(n),
-           "--timemax", str(timemax), "--is-snapshots", "1",
-           "--snap-time-interval", str(interval), "--snap-folder", str(snap)]
+    cmd = [str(a.exe), "--ex", str(n), "--ey", str(n), "--ez", str(n),
+           "--dt", str(a.dt), "--timemax", str(a.timemax), "--quiet",
+           "--is-snapshots", "1", "--snap-time-interval", str(a.interval),
+           "--snap-folder", str(snap), "--io-sync", sync,
+           "--metrics-file", str(metrics)]
     if config in COMPRESS or config == NOCSV:
         mode = "int8+rle" if config == NOCSV else config
         cmd += ["--insitu-compress", mode, "--compress-file", str(cmp_csv)]
         if config == NOCSV:
             cmd += ["--compress-no-csv", "1"]
     if config.startswith("steer_k"):
-        ctl.write_text(f"snap_interval={interval}\n")
+        ctl.write_text(f"snap_interval={a.interval}\n")
         cmd += ["--insitu-extra", "steering", "--steer-file", str(ctl),
                 "--steer-interval", config[len("steer_k"):]]
-    env = dict(os.environ, OMP_NUM_THREADS=str(threads))
+    env = dict(os.environ, OMP_NUM_THREADS=str(a.threads))
     res = subprocess.run(cmd, capture_output=True, text=True, env=env)
     text = res.stdout + res.stderr
+    log = Path(a.output) / "logs" / size / config / f"{tag}.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text(text)
     if res.returncode != 0:
-        raise RuntimeError(f"run failed ({config}, {n}):\n{text[-800:]}")
+        raise SystemExit(f"run failed ({size} {config} {tag}), see {log}")
 
-    m = {"kernel_s": float(RE_KERNEL.search(text).group(1)),
-         "output_s": float(RE_OUTPUT.search(text).group(1))}
+    j = json.loads(metrics.read_text())
+    m = {k: j.get(k) for k in TIME_KEYS}
+    m.update(snapshot_bytes=j.get("snapshot_bytes"), steps=j.get("steps"),
+             nodes=j.get("nodes"), backend=j.get("backend"),
+             execution_space=j.get("execution_space"))
     if config in COMPRESS or config == NOCSV:
         c = read_compress(cmp_csv)
         m.update(snap_ratio=c["raw"] / c["stored"], stored_bytes=c["stored"],
@@ -92,58 +116,87 @@ def run_one(exe, n, config, work, timemax, interval, threads):
     return m
 
 
-def median(runs, key):
-    vals = [r[key] for r in runs if key in r]
-    return statistics.median(vals) if vals else ""
+def summarize(raw):
+    out = []
+    for keys, g in raw.groupby(["size", "config", "io_sync"], sort=False):
+        r = dict(zip(["size", "config", "io_sync"], keys), n_runs=len(g),
+                 nodes=g.nodes.iloc[0], steps=g.steps.iloc[0],
+                 execution_space=g.execution_space.iloc[0])
+        for k in METRICS:
+            if k in g and g[k].notna().any():
+                v = g[k].astype(float)
+                r[f"{k}_med"], r[f"{k}_min"], r[f"{k}_max"] = v.median(), v.min(), v.max()
+        out.append(r)
+    s = pd.DataFrame(out)
+    for _, g in s.groupby(["size", "io_sync"]):
+        ref = g[g.config == "baseline"]
+        if len(ref):
+            s.loc[g.index, "overhead_total_%"] = 100 * (
+                g.total_s_med / ref.total_s_med.iloc[0] - 1)
+    return s
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--exe", default="build/bin/semproxy")
-    ap.add_argument("--output", default="stats/tp3/bench_compress")
-    ap.add_argument("--sizes", default="S,M")
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--exe", default=str(ROOT / "build-openmp/bin/semproxy"))
+    ap.add_argument("--output", default="tp3/results/compress")
+    ap.add_argument("--sizes", default="S,M,L")
     ap.add_argument("--runs", type=int, default=5)
     ap.add_argument("--warmups", type=int, default=1)
     ap.add_argument("--threads", type=int, default=4)
-    ap.add_argument("--timemax", type=float, default=0.5)
+    ap.add_argument("--dt", type=float, default=0.001)
+    ap.add_argument("--timemax", type=float, default=1.5)
     ap.add_argument("--interval", type=int, default=50)
+    ap.add_argument("--io-sync", nargs="+", default=["buffered", "fsync"],
+                    choices=["buffered", "fsync"])
     ap.add_argument("--configs", default="")
     a = ap.parse_args()
 
-    exe = Path(a.exe).resolve()
-    if not exe.is_file():
-        sys.exit(f"Executable not found: {exe}")
+    a.exe = Path(a.exe).resolve()
+    if not a.exe.is_file():
+        sys.exit(f"Executable not found: {a.exe}")
     out = Path(a.output)
     out.mkdir(parents=True, exist_ok=True)
-    work = Path("/tmp") / "bench_tp3_compress_work"
-    work.mkdir(parents=True, exist_ok=True)
+    work = out / "work"
+    work.mkdir(exist_ok=True)
 
-    configs = ["baseline"] + COMPRESS + [f"steer_k{k}" for k in STEER_K]
+    configs = ["baseline"] + COMPRESS + [NOCSV] + [f"steer_k{k}" for k in STEER_K]
     if a.configs:
         configs = a.configs.split(",")
+    sizes = a.sizes.split(",")
+    env_info.write(out / "env.json", str(a.exe),
+                   note=f"{a.warmups} warm-up + {a.runs} runs per case, "
+                        f"io-sync {'/'.join(a.io_sync)}",
+                   config={"sizes": {s: SIZES[s] for s in sizes}, "dt": a.dt,
+                           "timemax": a.timemax, "interval": a.interval,
+                           "threads": a.threads, "configs": configs,
+                           "runs": a.runs, "warmups": a.warmups})
+
     rows = []
-    for size in a.sizes.split(","):
-        n = SIZES[size]
+    for size in sizes:
         for config in configs:
-            runs = []
-            for i in range(a.warmups + a.runs):
-                m = run_one(exe, n, config, work, a.timemax, a.interval,
-                            a.threads)
-                tag = "warmup" if i < a.warmups else f"run {i - a.warmups + 1}"
-                print(f"[{size} {config}] {tag}: kernel {m['kernel_s']:.2f}s "
-                      f"output {m['output_s']:.2f}s", flush=True)
-                if i >= a.warmups:
-                    runs.append(m)
-            row = {"size": size, "config": config}
-            for key in COLUMNS[2:]:
-                row[key] = median(runs, key)
-            rows.append(row)
-            with (out / f"summary_{a.sizes.replace(',', '')}.csv").open(
-                    "w", newline="") as f:
-                w = csv.DictWriter(f, fieldnames=COLUMNS)
-                w.writeheader()
-                w.writerows(rows)
-    print("\nDone. Summary in", out)
+            for sync in a.io_sync:
+                for i in range(a.warmups + a.runs):
+                    warm = i < a.warmups
+                    tag = f"{sync}_warmup{i}" if warm else f"{sync}_run{i - a.warmups}"
+                    m = run_one(a, size, config, sync, tag, work)
+                    print(f"[{size} {config} {sync}] {tag}: compute "
+                          f"{m['compute_s']:.2f}s write {m['snapshot_write_s']:.3f}s "
+                          f"fsync {m['fsync_s']:.3f}s", flush=True)
+                    if not warm:
+                        rows.append(dict(size=size, config=config, io_sync=sync,
+                                         run=i - a.warmups, **m))
+                        pd.DataFrame(rows).to_csv(out / "runs.csv", index=False)
+    shutil.rmtree(work, ignore_errors=True)
+    s = summarize(pd.DataFrame(rows))
+    s.to_csv(out / "summary.csv", index=False)
+    cols = [c for c in ["size", "config", "io_sync", "compute_s_med",
+                        "snapshot_write_s_med", "fsync_s_med", "snap_ratio_med",
+                        "overhead_total_%"] if c in s]
+    with pd.option_context("display.width", 200, "display.max_columns", 20):
+        print(s[cols].to_string(index=False, float_format=lambda x: f"{x:.3g}"))
+    print(f"\n{out / 'runs.csv'}, {out / 'summary.csv'}, {out / 'env.json'}")
 
 
 if __name__ == "__main__":

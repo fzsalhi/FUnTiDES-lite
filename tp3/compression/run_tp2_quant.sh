@@ -2,11 +2,6 @@
 # Relance les analyses du TP2 sur les snapshots reconstruits apres
 # quantification, pour plusieurs nombres de bits, et compare a la reference.
 #
-# Usage (depuis la racine du depot) :
-#   bash tp3/compression/run_tp2_quant.sh
-#   SEMPROXY=build/bin/semproxy OUT=quant_S MODES="f16 int4 int8" bash tp3/compression/run_tp2_quant.sh
-#   BOUNDS=global AMAX=0.3 bash tp3/compression/run_tp2_quant.sh   # bornes globales
-#
 # Variables (valeurs par defaut entre crochets) :
 #   SEMPROXY  executable                               [build-openmp/bin/semproxy]
 #   OUT       dossier de sortie                        [quant_runs]
@@ -66,15 +61,11 @@ DT=$(grep -oE 'Time step is [0-9.eE+-]+' "$OUT/run_$first/semproxy.log" | awk '{
 [[ -n $DT ]] || { echo "dt introuvable dans $OUT/run_$first/semproxy.log" >&2; exit 1; }
 echo "dt = $DT"
 
-# ---- Environnement et configuration (annexe de mesure, sections 7 et 8).
-# Ce script produit des resultats de PRECISION : ils sont deterministes (meme
-# entree -> memes octets), une execution par mode suffit. Les temps affiches
-# par semproxy dans run_*/semproxy.log ne sont pas des mesures de performance
-# (1 seule execution, sans fsync) : utiliser tp3/benchmarks/bench_p2_timings.py.
+# ---- Environnement et configuration de la campagne (env.json)
 # nombre de pas = nombre d'echantillons d'un sismogramme ("leading_zero_samples=a/N")
 STEPS=$(grep -oE 'leading_zero_samples=[0-9]+/[0-9]+' "$OUT/run_$first/semproxy.log" | head -1 | cut -d/ -f2)
 python3 "$ROOT/tp3/benchmarks/env_info.py" --exe "$SEMPROXY" --out "$OUT/env.json" \
-  --note "precision (deterministe) : 1 execution par mode ; aucun temps a exploiter" \
+  --note "precision : 1 execution par mode" \
   --set "mesh=$MESH" "snap_interval=$INTERVAL" "modes=$MODES" "bounds=$BOUNDS" "amax=$AMAX" \
         "dt_s=$DT" "steps=${STEPS:-?}" || echo "(env.json non ecrit)" >&2
 
