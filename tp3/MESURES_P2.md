@@ -18,9 +18,12 @@ Toutes les campagnes du projet (TP1, TP2, TP3) se font sur la même machine, **j
 | | jessica |
 |---|---|
 | CPU | Intel Core Ultra 9 285 |
-| GPU | NVIDIA RTX 4000 Ada (pilote 620.70.06) |
-| Exécutables | `build-openmp` (backend Kokkos OpenMP, `OMP_NUM_THREADS=4`) et `build-cuda` (`nvcc_wrapper`, `sm_89`, README_TP2 §3.2), compilés depuis le même commit |
-| Système de fichiers, mémoire, version CUDA | relevés dans l'`env.json` de chaque dossier de résultats |
+| GPU | NVIDIA RTX 4000 Ada, 20 Gio (pilote 615.71.10, CUDA 13.4) |
+| Exécutables | `build-openmp` (backend Kokkos OpenMP, `OMP_NUM_THREADS=4`) et `build-cuda` (`nvcc_wrapper`, `sm_89`, cuFFT, README_TP2 §3.2), compilés depuis le même commit |
+| Système de fichiers | NFS (`unityaccount:/account`, monté sur `/autofs/unityaccount/cremi`), quota de 14 Gio ; toutes les sorties y sont écrites |
+| Mémoire, version CUDA | relevées dans l'`env.json` de chaque dossier de résultats |
+
+Sur NFS, le client transmet les données au serveur à la fermeture du fichier (cohérence close-to-open) : le temps `buffered` inclut donc déjà l'essentiel du transfert, et `fsync` n'ajoute que la confirmation du serveur. Les fichiers relus juste après leur écriture restent dans le cache du client : les lectures ad-hoc sont à chaud. Le serveur est partagé avec les autres utilisateurs du CREMI, ce qui contribue à la dispersion des temps d'écriture.
 
 Chaque dossier de résultats contient un `env.json` (écrit par `tp3/benchmarks/env_info.py`) : machine, GPU, système de fichiers (`df -T`), **hash de commit**, options CMake, variables OpenMP, nature des temps.
 

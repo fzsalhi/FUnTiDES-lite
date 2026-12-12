@@ -167,18 +167,19 @@ def io_share_figure(c, out):
                 tot = c.median(b, "combined", fm, s, lambda r: f(r, "total_s"))
                 ref = c.median(b, "none", fm, s, lambda r: f(r, "total_s"))
                 s_vals.append(100 * io / (io + comp))
-                o_vals.append(100 * (tot / ref - 1) if ref else None)
+                o_vals.append(tot - ref)
                 table.append(dict(backend=b, format=fm, size=s, nodes=c.nodes[s], io_s=io,
                                   compute_s=comp, part_es_pct=s_vals[-1],
-                                  total_s=tot, total_sans_sortie_s=ref, surcout_pct=o_vals[-1]))
+                                  total_s=tot, total_sans_sortie_s=ref, surcout_s=o_vals[-1],
+                                  surcout_pct=100 * (tot / ref - 1) if ref else None))
             share.append((f"{bl} {fl}", s_vals))
             overhead.append((f"{bl} {fl}", o_vals))
     if not share:
         return
     b1, p1 = line_panel("share", "Part des E/S : (ecriture + lecture) / (calcul + ecriture + lecture)",
                         "Part des E/S (%)", share, xs, c.sizes)
-    b2, p2 = line_panel("over", "Surcout de la simulation avec sorties par rapport a sans sorties",
-                        "Surcout du temps total (%)", overhead, xs, c.sizes)
+    b2, p2 = line_panel("over", "Temps ajoute par les sorties : simulation avec sorties - sans sorties",
+                        "Surcout du temps total (s)", overhead, xs, c.sizes)
     body = (f"set multiplot layout 1,2 title {q(f'Poids des E/S selon la taille (mediane, {c.io_sync})')}\n"
             "set grid xtics ytics\nset xlabel \"Configuration\"\nset key top left font \",10\"\n"
             + p1 + "\n" + p2)
