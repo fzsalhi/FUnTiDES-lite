@@ -4,8 +4,8 @@
 \usepackage[T1]{fontenc}
 \usepackage{lmodern}
 \usepackage{textcomp}
-\IfFileExists{french.ldf}{\usepackage[french]{babel}}{}
-\usepackage[margin=2.3cm]{geometry}
+\IfFileExists{french.ldf}{\usepackage[french]{babel}}{\renewcommand{\contentsname}{Table des matières}\renewcommand{\tablename}{Tableau}\renewcommand{\listtablename}{Liste des tableaux}}
+\usepackage[margin=2.2cm]{geometry}
 \usepackage{microtype}
 \usepackage{amsmath}
 \usepackage{graphicx}
@@ -17,268 +17,212 @@
 \usepackage{enumitem}
 \usepackage{xcolor}
 \usepackage[hidelinks]{hyperref}
+\usepackage{fancyhdr}
+\pagestyle{fancy}\fancyhf{}\renewcommand{\headrulewidth}{0pt}\fancyfoot[C]{\thepage}
 
-\graphicspath{{../}}
-\setlist{itemsep=2pt,topsep=4pt}
+\graphicspath{{./}{../}}
+\setlist{itemsep=1pt,topsep=3pt}
+\setlength{\textfloatsep}{12pt plus 2pt minus 2pt}
 \newcolumntype{L}{>{\raggedright\arraybackslash}X}
 \newcolumntype{R}{>{\raggedleft\arraybackslash}X}
-\newcommand{\afaire}[1]{\textcolor{red!70!black}{\textbf{[À compléter]} #1}}
 \newcommand{\code}[1]{\texttt{#1}}
-\newcommand{\fig}[3]{%
+\newcommand{\afaire}[1]{\textcolor{red}{[À compléter : #1]}}
+\newcommand{\mm}[2]{\,{\footnotesize(#1--#2)}}
+\newcommand{\fig}[4]{%
   \begin{figure}[htbp]\centering
   \includegraphics[width=#2\linewidth]{#1}
-  \caption{#3}
+  \caption{#3}\label{#4}
   \end{figure}}
 
-\title{Traitement in situ pour un simulateur sismique :\\quand, pourquoi, à quel coût ?}
-\author{FUnTiDES-lite}
-\date{\today}
-
 \begin{document}
-\maketitle
 
-\begin{center}
-\fbox{\parbox{0.9\linewidth}{\small \textbf{Brouillon.} Les passages marqués \afaire{} attendent les résultats de la campagne TP3 (compression, sorties pilotées, mémoire GPU). Sauf mention contraire, les chiffres sont des médianes sur 5 mesures, configuration L, GPU, écritures \code{buffered}.}}
-\end{center}
-
-\begin{abstract}
-Sur notre machine, dès que la propagation tourne sur GPU, ce n'est plus le calcul qui limite le workflow mais les sorties : à la taille L, les entrées/sorties représentent 89\,\% du temps d'une simulation qui écrit ses snapshots en binaire. Le traitement in situ supprime ce coût lorsque le volume est grand : pour les statistiques des snapshots, le workflow passe de 1,58\,s à 0,51\,s et le volume de 9,1\,Mo à 3,4\,Ko, pour un surcoût de calcul de 2,8\,ms. Il n'apporte rien lorsque le volume est déjà petit : pour les sismogrammes (25\,Ko), les deux workflows sont équivalents, et la FFT in situ est même plus lente à cause d'un coût fixe d'initialisation de cuFFT (0,3\,s). Extrapolé à 19~milliards de nœuds, un seul snapshot pèse 84\,Go et une sortie tous les 50 pas représente 17\,To : l'in situ y devient indispensable pour les champs 3D, alors que les sismogrammes peuvent rester en ad-hoc. Le prix de l'in situ est la perte de flexibilité : les analyses, les plans de coupe et les seuils doivent être fixés avant le lancement.
-\end{abstract}
+\begin{titlepage}
+\centering
+\includegraphics[width=0.55\linewidth]{logo_em.jpg}\par
+\vspace{2.2cm}
+{\large Filière Calcul intensif et science des données (CISD)\par}
+\vspace{0.4cm}
+{\large Projet FUnTiDES-lite\par}
+\vspace{1.6cm}
+\rule{\linewidth}{0.6pt}\par\vspace{0.5cm}
+{\LARGE\bfseries Traitement in situ pour un simulateur sismique\par}
+\vspace{0.4cm}
+{\Large Quand, pourquoi, et à quel coût ?\par}
+\vspace{0.3cm}
+\rule{\linewidth}{0.6pt}\par
+\vspace{2cm}
+{\large Rapport de fin de projet\par}
+\vspace{1.8cm}
+{\Large Fatima-Zahra \textsc{Salhi}\par\vspace{0.25cm}
+Sara \textsc{Meklat}\par\vspace{0.25cm}
+Wiam \textsc{Arezqi}\par}
+\vfill
+{\large ENSEIRB-MATMECA, Bordeaux INP\par\vspace{0.2cm}
+Décembre 2026\par}
+\end{titlepage}
 
 \tableofcontents
 \clearpage
 
+\section*{Résumé}
+\addcontentsline{toc}{section}{Résumé}
+Dès que la propagation tourne sur GPU, ce n'est plus le calcul qui limite notre simulateur mais ses sorties : à la taille L, l'écriture et la relecture des snapshots représentent 89\,\% du temps. Le traitement in situ supprime ce coût quand le volume est grand : pour les statistiques des snapshots, le workflow passe de 1,58\,s à 0,51\,s et le volume de 9,1\,Mo à 3,4\,Ko. Il n'apporte rien quand le volume est déjà petit (sismogrammes, 24\,Ko), et peut même coûter plus cher (FFT in situ ralentie par une initialisation de cuFFT de 0,3\,s). La quantification sur 8 bits divise le volume par 4 pour une erreur inférieure à 1\,\% sur nos analyses, alors que la compression sans perte ne gagne rien sur ce champ. Le vrai prix de l'in situ est la flexibilité : des bornes de quantification fixées à l'avance ou un critère d'arrêt mal choisi faussent les résultats sans que rien ne le signale. Extrapolé à 19~milliards de nœuds, nous écririons environ 130\,Go au lieu de 2,5 à 17\,To.
+
 % ======================================================================
 \section{Protocole expérimental}
 
-\subsection{Machine et système de fichiers}
+\subsection{Machine, code et configurations}
 
-Toutes les mesures du projet (TP1 à TP3) ont été faites sur la même machine, \textbf{jessica} (tableau~\ref{tab:machine}).
+Toutes les mesures de temps ont été faites sur la même machine, \textbf{jessica} : CPU Intel Core Ultra 9 285 (OpenMP, 4 threads), GPU NVIDIA RTX 4000 Ada de 20\,Gio (pilote 615.71.10, CUDA 13.4). Les sorties sont écrites sur le répertoire personnel, monté en \textbf{NFS} (\code{df -T} : \code{unityaccount:/account}, quota de 14\,Gio). Le GPU est partagé avec la session graphique d'un autre utilisateur (0,8\,Gio, 12\,\% d'utilisation) et le serveur NFS avec tout le CREMI.
 
-\begin{table}[htbp]\centering
-\caption{Machine de référence.}\label{tab:machine}
-\begin{tabularx}{\linewidth}{@{}lL@{}}
-\toprule
-CPU & Intel Core Ultra 9 285 (OpenMP, 4 threads) \\
-GPU & NVIDIA RTX 4000 Ada, 20\,Gio, pilote 615.71.10, CUDA 13.4 \\
-Exécutables & \code{build-openmp} (Kokkos OpenMP) et \code{build-cuda} (Kokkos CUDA, \code{sm\_89}, cuFFT), compilés depuis le même commit \\
-Système de fichiers & NFS (\code{unityaccount:/account}, monté sur \code{/autofs/unityaccount/cremi}, relevé par \code{df -T}), quota 14\,Gio ; toutes les sorties y sont écrites \\
-\bottomrule
-\end{tabularx}
-\end{table}
-
-Le GPU est partagé avec la session graphique d'un autre utilisateur (environ 0,8\,Gio et 12\,\% d'utilisation relevés par \code{nvidia-smi}), et le serveur NFS avec tout le CREMI. Ces deux sources de bruit sont la raison principale du choix de la médiane (section~\ref{sec:repet}).
-
-\subsection{Configurations S, M, L}
-
-\begin{table}[htbp]\centering
-\caption{Configurations de référence, identiques du TP1 au TP3.}\label{tab:config}
-\begin{tabular}{@{}lrrr@{}}
-\toprule
- & S & M & L \\
-\midrule
-Éléments par axe & 10 & 15 & 20 \\
-Ordre spectral & 2 & 2 & 2 \\
-Nœuds & 9\,261 & 29\,791 & 68\,921 \\
-Pas de temps & \multicolumn{3}{c}{1\,499 (dt = 0,001\,s, durée 1,5\,s)} \\
-Intervalle de sortie & \multicolumn{3}{c}{50 pas, soit 30 snapshots} \\
-\bottomrule
-\end{tabular}
-\end{table}
-
-Le domaine mesure 2\,000\,m dans chaque direction, avec un maillage cartésien. Les récepteurs sont ceux de \code{data/receivers.csv} (4 récepteurs échantillonnés à chaque pas), et la slice est le plan XY à $z = 1\,000$\,m.
-
-\paragraph{Justification.} Les trois tailles couvrent un facteur 7,4 en nombre de nœuds, suffisant pour mesurer des tendances en $N^3$ et $N^4$, tout en gardant une campagne complète (CPU et GPU, \code{buffered} et \code{fsync}, 6 exécutions par cas) dans le quota NFS de 14\,Gio et dans une durée raisonnable. Le pas de temps est \textbf{fixe} pour que S, M et L fassent exactement le même nombre de pas et de sorties : la comparaison porte alors sur le volume de données, à travail temporel égal. L'effet de la condition CFL est étudié à part (cas \code{scaling\_cfl}, section~\ref{sec:scal}).
-
-Ces configurations sont les mêmes du TP1 au TP3. Les seuls écarts sont signalés là où ils interviennent (bords absorbants des sorties pilotées, simulation longue pour l'arrêt anticipé).
-
-\subsection{Ce que mesure chaque temps}
-
-Tous les temps internes au simulateur sont pris avec \code{std::chrono::steady\_clock}. Les kernels Kokkos étant asynchrones, \textbf{chaque chronomètre est encadré par un \code{Kokkos::fence()}} : sans lui, on mesurerait le lancement du kernel et non son exécution, et le temps du calcul serait attribué à l'opération suivante, typiquement l'écriture.
-
-\begin{table}[htbp]\centering
-\caption{Nature des temps mesurés.}\label{tab:temps}
-\begin{tabularx}{\linewidth}{@{}lL@{}}
-\toprule
-Temps & Contenu \\
-\midrule
-\code{compute\_s} & boucle de propagation (1\,499 pas), hors sorties et analyses \\
-\code{initial\_s} & construction du maillage et des structures, initialisation Kokkos/CUDA \\
-\code{snapshot\_write\_s}, \code{slice\_write\_s} & copie GPU $\to$ hôte, écriture du fichier, et \code{fsync} en mode \code{fsync} \\
-\code{stats\_compute\_s}, \code{stats\_copy\_s} & réduction (GPU ou CPU) et copie du résultat, mesurées séparément \\
-\code{adhoc\_read\_s}, \code{adhoc\_analysis\_s}, \code{render\_s} & post-traitement Python : lecture, calcul NumPy, rendu Gnuplot \\
-\code{workflow\_s} & simulation et post-traitement, mesuré de l'extérieur par le script de campagne \\
-\bottomrule
-\end{tabularx}
-\end{table}
-
-La copie GPU $\to$ hôte n'est pas séparée de l'écriture pour les snapshots ; elle l'est pour les statistiques, les slices et la FFT.
-
-\paragraph{Écritures : \code{buffered} et \code{fsync}.} Chaque campagne est exécutée deux fois : une fois en fermant simplement les fichiers (\code{buffered}), une fois en appelant \code{fsync} avant la fermeture (option \code{--io-sync fsync}). Sur NFS, le client transmet les données au serveur à la fermeture du fichier (cohérence \emph{close-to-open}) : le temps \code{buffered} inclut donc déjà l'essentiel du transfert, et \code{fsync} n'ajoute que l'attente de la confirmation du serveur, soit \textbf{1 à 1,5\,ms par fichier} (30 à 50\,ms pour 30 snapshots, figure~\ref{fig:fsync}). L'écart entre les deux modes reste dans la dispersion des mesures pour les écritures binaires. \textbf{Les figures du rapport présentent le mode \code{buffered}} ; les campagnes \code{fsync} sont versionnées à côté.
-
-\paragraph{Lectures à chaud.} Le post-traitement ad-hoc relit les fichiers juste après leur écriture : ils sont servis par le cache du client NFS. Nos temps de lecture sont donc des \textbf{lectures à chaud}, un minorant de ce que coûterait une relecture depuis le serveur.
-
-\subsection{Répétitions et dispersion}\label{sec:repet}
-
-Chaque cas est exécuté \textbf{6 fois ; la première exécution (chauffe) est écartée}, les 5 autres sont conservées. L'ordre des cas est mélangé avec une graine fixe, pour que les dérives lentes de la machine ne tombent pas toutes sur le même cas. Nous présentons la \textbf{médiane}, avec le \textbf{minimum et le maximum} en barres d'erreur. La médiane est peu sensible aux exécutions perturbées par l'activité sur le serveur NFS ou sur le GPU partagé, et le min/max montre la dispersion réelle sans hypothèse de normalité. Les CSV bruts contiennent chaque exécution.
-
-\subsection{Données et scripts}
-
-Chaque campagne enregistre un JSON décrivant la machine, les paramètres et les empreintes des exécutables et du code source.
+Les exécutables \code{build-openmp} et \code{build-cuda} sont compilés en \textbf{Release} (\code{-O3 -march=native}, Kokkos~4.1 avec OpenMP et CUDA, architecture Ada~8.9, mémoire unifiée activée, cuFFT). Le code de simulation (\code{src/} et \code{tp3/src}) est \textbf{identique du commit \code{75f8693} au commit \code{32dc5e7}}, qui contient toutes les mesures du TP1 au TP3 ; chaque campagne enregistre le hash de commit, l'empreinte SHA-256 de l'exécutable et des sources, et les options CMake (annexe~\ref{ann:donnees}). La campagne complémentaire (sections~\ref{sec:temps} et~\ref{sec:scal}) n'ajoute que l'option \code{--step-probes}, sans changer le comportement par défaut.
 
 \begin{table}[htbp]\centering\small
-\caption{Emplacement des données brutes et des scripts dans le dépôt. Les figures sont dans le dossier \url{plots/} voisin des scripts.}\label{tab:donnees}
-\begin{tabularx}{\linewidth}{@{}p{2.6cm}LL@{}}
+\caption{Configurations de référence, identiques du TP1 au TP3. Mémoire : tableaux alloués par le code (32 octets par nœud : deux champs de pression, matrice de masse, second membre, coefficients des bords, coordonnées ; 116 octets par élément : numérotation et modèle), hors contexte CUDA.}\label{tab:config}
+\begin{tabular}{@{}lrrrrrr@{}}
 \toprule
-Partie & Données brutes & Scripts \\
+ & Éléments & Nœuds & Pas & Mémoire allouée & \multicolumn{2}{c}{Snapshots (30) écrits} \\
+ & par axe & & & (part des 20\,Gio) & binaire & CSV \\
 \midrule
-TP1 & \url{tp1/benchmarks/results/benchmarks_20261212T115950*} (buffered), \url{benchmarks_20261212T121924*} (fsync) & \url{tp1/benchmarks/run_benchmarks.py}, \url{plot_benchmarks.py} \\
-TP2 & \url{tp2/benchmarks/results/tp2_buffered_*}, \url{tp2_fsync_*} & \url{tp2/benchmarks/run_tp2_benchmarks.py}, \url{plot_tp2_benchmarks.py}, \url{extrapolation_19e9.py} \\
-TP3 visualisation & \url{tp3/benchmarks/results/tp3_buffered_gpu*}, \url{tp3_fsync_gpu*} & \url{tp3/benchmarks/benchmark_tp3_visu.py}, \url{plot_tp3_mesures.py} \\
-TP3 compression & \url{tp3/results/compress_gpu/} & \url{scripts/benchmarks/bench_tp3_compress.py} \\
-TP3 quantification, sorties pilotées & \url{tp3/results/p2/} & \url{tp3/benchmarks/bench_p2_timings.py}, \url{tp3/driven/bench_driven.py}, \url{tp3/compression/plot_bits.py} \\
+S & 10 & 9\,261 & 1\,499 & 0,41\,Mo (0,002\,\%) & 1,2\,Mo & 7,6\,Mo \\
+M & 15 & 29\,791 & 1\,499 & 1,3\,Mo (0,007\,\%) & 3,9\,Mo & 37\,Mo \\
+L & 20 & 68\,921 & 1\,499 & 3,1\,Mo (0,015\,\%) & 9,1\,Mo & 56\,Mo \\
+\bottomrule
+\end{tabular}
+\par\smallskip\footnotesize Commun : ordre 2, domaine de 2\,000\,m de côté, $dt = 0{,}001$\,s, 1,5\,s simulées, un snapshot tous les 50 pas, 4 récepteurs, slice XY à $z = 1\,000$\,m.
+\end{table}
+
+\textbf{Choix de L.} L n'est pas la plus grande configuration qui tienne en mémoire : avec 32 octets par nœud et 116 par élément, le GPU contiendrait environ 450 millions de nœuds. Nous l'avons choisie pour que la campagne complète reste faisable : sur CPU, une exécution à L prend déjà 6,6\,s et le calcul croît en $N^4$ ; les snapshots CSV (56\,Mo par exécution à L) et le rendu Gnuplot sont répétés 6 fois par cas, en CPU et en GPU, en \code{buffered} et en \code{fsync}. Ce choix a une conséquence que nous assumons : \textbf{le GPU est sous-occupé à L} (section~\ref{sec:scal}). Pour la scalabilité, nous ajoutons donc des points \textbf{XL} (40, 80 et 120 éléments par axe, jusqu'à 14 millions de nœuds), sur GPU seulement, sans changer S, M et L.
+
+\textbf{Répétitions.} Chaque cas est exécuté \textbf{6 fois, la première exécution (chauffe) étant écartée}, dans un ordre mélangé avec une graine fixe. Nous présentons la \textbf{médiane} et, entre parenthèses, le \textbf{min et le max} des 5 mesures : la médiane résiste aux exécutions perturbées par le serveur NFS ou le GPU partagé. Les résultats de précision (quantification, décisions d'arrêt, granularité) sont déterministes : ils sont obtenus en une exécution, sur un portable (CPU Intel i5-6200U, OpenMP), et ne dépendent pas de la machine. Sauf mention contraire, les chiffres cités sont à L, sur GPU, en écriture \code{buffered}.
+
+\subsection{Ce que mesure chaque temps}\label{sec:temps}
+
+Les temps internes sont pris avec \code{std::chrono::steady\_clock}. Les kernels Kokkos étant asynchrones, \textbf{chaque chronomètre est encadré par un \code{Kokkos::fence()}} : sans lui, on mesurerait le lancement des kernels et le calcul serait attribué à l'opération suivante, typiquement l'écriture.
+
+\begin{table}[htbp]\centering\small
+\caption{Nature des temps mesurés.}\label{tab:temps}
+\begin{tabularx}{\linewidth}{@{}p{4.3cm}L@{}}
+\toprule
+\code{compute\_s} (propagation) & boucle de propagation seule, hors sorties et analyses \\
+\code{initial\_s} & construction du maillage, initialisation de Kokkos et de CUDA \\
+\code{*\_write\_s} & lecture du champ par l'hôte (non séparée pour les snapshots), écriture, fermeture, et \code{fsync} en mode \code{fsync} \\
+\code{stats\_*}, \code{slice\_*}, \code{fft\_*} & calcul et copie du résultat, mesurés séparément \\
+\code{total\_s} (temps \textbf{interne}) & \code{initial\_s} et boucle en temps, mesurés dans le programme \\
+\code{wall\_s}, \code{workflow\_s} (temps \textbf{externe}) & processus complet, mesuré par le script de campagne : \code{total\_s}, plus le lancement du processus et la libération de Kokkos et de CUDA (0,12 à 0,31\,s), plus le post-traitement Python pour \code{workflow\_s} \\
 \bottomrule
 \end{tabularx}
 \end{table}
 
-\subsection{Limites connues des mesures}
+\textbf{Deux références à ne pas mélanger.} Sans aucune sortie, à L, le temps interne vaut 0,20 à 0,29\,s selon la campagne (l'initialisation varie de 0,13 à 0,22\,s) et le temps externe 0,37 à 0,51\,s ; la propagation vaut 63 à 66\,ms dans toutes les campagnes. Les comparaisons du TP2 (workflow ad-hoc contre in situ) portent sur le temps externe, qui contient le post-traitement ; celles du TP3 (surcoût d'un traitement) portent sur le temps interne, plus stable, et ne sont faites qu'à l'intérieur d'une même campagne.
 
-\begin{itemize}
-\item \textbf{Le GPU est sous-occupé} aux tailles S/M/L : 69\,000 nœuds ne remplissent pas une RTX 4000 Ada. Le temps de calcul GPU croît beaucoup moins vite que le modèle (section~\ref{sec:scal}), ce qui interdit d'extrapoler directement les temps GPU.
-\item \textbf{Le \code{wall\_s} en mode \code{fsync} du TP3} inclut un artefact extérieur à la simulation (0,52\,s contre 0,37\,s en \code{buffered}, pour un \code{total\_s} identique) : nous utilisons le \code{total\_s} interne.
-\item \textbf{La lecture Python du binaire} est plus lente que celle du CSV sur jessica (Python 3.13 : 0,125\,s contre 0,060\,s à S), alors que les deux formats produisent les mêmes tableaux et passent par les mêmes boucles, et que l'écart disparaît sur une autre machine (Python 3.12). Nous l'attribuons à l'environnement Python de jessica et ne l'interprétons pas.
-\item \textbf{Les temps de rendu} (Python et Gnuplot) mesurent un outil, pas un workflow (section~\ref{sec:snap}).
-\end{itemize}
+\textbf{Coût de l'instrumentation.} Les sondes ajoutent deux \code{fence} par pas, soit 3\,000 synchronisations par exécution, qui empêchent le GPU d'enchaîner les kernels sans attendre l'hôte. Pour le mesurer, l'option \code{--step-probes=false} supprime ces sondes (un seul \code{fence} final) ; nous comparons le temps de la boucle avec et sans sondes (script \code{tp3/benchmarks/bench\_sondes.py}). \afaire{écart GPU avec et sans sondes, S/M/L, campagne \code{tp3/results/sondes}}.
+
+\textbf{Écritures et lectures.} Chaque campagne est faite deux fois : en fermant simplement les fichiers (\code{buffered}) et en appelant \code{fsync} avant la fermeture. Sur NFS, le client envoie les données au serveur à la fermeture (cohérence \emph{close-to-open}) : le temps \code{buffered} contient déjà l'essentiel du transfert, et \code{fsync} n'ajoute que la confirmation du serveur, \textbf{1 à 1,5\,ms par fichier}. Les figures montrent le mode \code{buffered} ; les campagnes \code{fsync} sont versionnées à côté. Le post-traitement relit les fichiers juste après les avoir écrits : ce sont des \textbf{lectures à chaud}, servies par le cache du client NFS, donc un minorant.
+
+\textbf{Limites.} Les temps de rendu mesurent un outil (Python et Gnuplot) plutôt qu'un workflow. Sur jessica, la lecture Python du binaire est plus lente que celle du CSV (0,125\,s contre 0,060\,s à S) alors que les deux produisent les mêmes tableaux, et l'écart disparaît sur une autre machine : nous l'attribuons à l'environnement Python et ne l'interprétons pas.
 
 % ======================================================================
-\section{Référence ad-hoc (TP1)}
+\section{Référence ad-hoc}
 
 Le workflow ad-hoc écrit les snapshots (champ de pression 3D) et les sismogrammes pendant la simulation, puis les relit en Python pour les analyser et produire des images.
 
-\subsection{Le goulot se déplace du calcul vers les sorties}
+\fig{tp1/benchmarks/plots/cpu_vs_gpu.png}{0.62}{Workflow ad-hoc complet (simulation, écriture, relecture, analyse et rendu), CPU (4 threads) et GPU, snapshots binaires. Médiane, barres min/max. La propagation seule est tracée dans \code{cpu\_vs\_gpu\_compute.png}.}{fig:cpugpu}
 
-\fig{tp1/benchmarks/plots/cpu_vs_gpu.png}{0.85}{Calcul et workflow complet, CPU (4 threads) et GPU, S/M/L. Médiane, barres min/max.}
+\textbf{Le goulot se déplace vers les sorties.} À L, la propagation prend 6,63\,s sur CPU et 0,074\,s sur GPU (\textbf{facteur 90}), mais le workflow complet n'est accéléré que d'un \textbf{facteur 2,3} (figure~\ref{fig:cpugpu}) : une fois le calcul accéléré, l'écriture, la lecture et le rendu dominent.
 
-À la taille L, la propagation prend \textbf{6,63\,s sur CPU (4 threads) contre 0,074\,s sur GPU, soit un facteur 90}. Le workflow complet n'est pourtant accéléré que d'un facteur \textbf{2,3} : une fois le calcul accéléré, les étapes qui ne l'ont pas été (écriture, lecture, rendu) dominent. C'est la loi d'Amdahl, et c'est le point de départ du projet.
+\fig{tp1/benchmarks/plots/io_share.png}{0.85}{À gauche, part des entrées/sorties : (écriture + relecture) / (calcul + écriture + relecture). À droite, temps interne ajouté par les sorties : simulation avec sorties moins simulation sans sortie.}{fig:ioshare}
 
-\subsection{Part des entrées/sorties}
-
-\fig{tp1/benchmarks/plots/io_share.png}{0.85}{Part des entrées/sorties dans le temps de la simulation et temps ajouté par les sorties (simulation avec sorties moins simulation sans sorties).}
-
-\begin{table}[htbp]\centering
-\caption{Part des entrées/sorties dans le temps de la simulation, et surcoût dû aux sorties à L.}\label{tab:ioshare}
+\begin{table}[htbp]\centering\small
+\caption{Part des entrées/sorties, (écriture + relecture) / (calcul + écriture + relecture), rapport des médianes ; surcoût interne dû aux sorties à L, médiane (min--max).}\label{tab:ioshare}
 \begin{tabular}{@{}lrrrr@{}}
 \toprule
  & S & M & L & Surcoût à L \\
 \midrule
 CPU, binaire & 29\,\% & 12\,\% & 8\,\% & 0,38\,s \\
 CPU, CSV & 51\,\% & 41\,\% & 31\,\% & 2,01\,s \\
-GPU, binaire & 82\,\% & 86\,\% & \textbf{89\,\%} & 0,44\,s \\
-GPU, CSV & 93\,\% & 97\,\% & 98\,\% & 1,90\,s \\
+GPU, binaire & 82\,\% & 86\,\% & \textbf{89\,\%} & 0,44\,s\mm{0,35}{0,54} \\
+GPU, CSV & 93\,\% & 97\,\% & 98\,\% & 1,90\,s\mm{1,74}{2,53} \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-Sur CPU, la part des sorties \emph{diminue} avec la taille : le calcul croît plus vite que le volume écrit. Sur GPU, elle \emph{augmente} : le calcul reste presque constant (GPU sous-occupé) alors que le volume croît en $N^3$. \textbf{Sur GPU, la simulation passe l'essentiel de son temps à écrire.} Le binaire coûte 4 à 5 fois moins que le CSV ; c'est le format utilisé dans toute la suite.
+Sur CPU, la part des sorties \emph{diminue} avec la taille, car le calcul croît plus vite que le volume. Sur GPU, elle \emph{augmente} : le calcul reste presque constant alors que le volume croît en $N^3$. \textbf{Sur GPU, l'essentiel du temps passe à écrire puis relire les données} (tableau~\ref{tab:ioshare}). Le binaire coûte 4 à 5 fois moins que le CSV ; c'est le format retenu ensuite. Un snapshot binaire occupe \textbf{4,4 octets par nœud} (303\,Ko à L), alors que la taille du CSV dépend des valeurs écrites (27 à 42 octets par nœud). Extrapolé à \textbf{19 milliards de nœuds}, un snapshot binaire pèse \textbf{83,6\,Go}, et les 30 snapshots d'une simulation \textbf{2,5\,To} (figure~\ref{fig:volume} ; unités décimales dans tout le rapport). Le \code{fsync} ajoute 30 à 50\,ms pour 30 fichiers quel que soit le format : un coût par fichier, et non par octet (figure~\ref{fig:fsync}).
 
-\subsection{Volume et extrapolation}
-
-\fig{tp1/benchmarks/plots/volume_extrapolation.png}{0.75}{Volume écrit en fonction du nombre de nœuds, et extrapolation à 19 milliards de nœuds.}
-
-Un snapshot binaire occupe \textbf{4,4 octets par nœud} (float32 et en-tête), soit 303\,Ko à L. Le CSV n'est pas proportionnel au nombre de nœuds (27, 42 puis 27 octets par nœud), car la longueur du texte dépend des valeurs écrites. Extrapolé à \textbf{19 milliards de nœuds}, un snapshot binaire pèse \textbf{83,6\,Go} et les 30 snapshots d'une simulation \textbf{2,5\,To} (14,7\,To en CSV).
-
-\subsection{Coût de la persistance}
-
-\begin{figure}[htbp]\centering
-\includegraphics[width=0.8\linewidth]{tp1/benchmarks/plots/buffered_vs_fsync.png}
-\caption{Temps d'écriture en \code{buffered} et en \code{fsync}, dont la part du \code{fsync}.}\label{fig:fsync}
-\end{figure}
-
-Sur NFS, \code{fsync} ajoute 30 à 50\,ms pour 30 fichiers, quel que soit le format. Ce coût par fichier, et non par octet, pèse 2\,\% de l'écriture en CSV mais 11 à 13\,\% en binaire, où les fichiers sont plus petits.
-
-\paragraph{Conclusion de la référence.} Sur GPU, les sorties représentent près de 90\,\% du temps à L, et le volume extrapolé (2,5\,To par simulation) rend impossible le stockage systématique des champs à grande échelle. C'est ce coût que le traitement in situ doit supprimer.
+\fig{tp1/benchmarks/plots/volume_extrapolation.png}{0.62}{Volume écrit par exécution en fonction du nombre de nœuds, et extrapolation linéaire à 19 milliards de nœuds.}{fig:volume}
+\fig{tp1/benchmarks/plots/buffered_vs_fsync.png}{0.8}{Temps d'écriture en \code{buffered} et en \code{fsync}, dont la part du \code{fsync}.}{fig:fsync}
 
 % ======================================================================
-\section{Comparaison ad-hoc / in situ (TP2)}
+\section{Comparaison ad-hoc / in situ}
 
-\subsection{Analyses choisies et classement}
+\subsection{Analyses choisies et méthode}
 
-Pour les \textbf{snapshots}, nous calculons sur tout le domaine, à chaque instant de sortie, le \textbf{minimum, le maximum, la moyenne et la variance} de la pression. Le maximum suit l'amplitude du front d'onde, la variance l'étalement de l'énergie dans le domaine. Pour les \textbf{sismogrammes}, nous calculons les mêmes statistiques sur l'ensemble des instants de chaque récepteur, plus le \textbf{spectre d'amplitude} (FFT après retrait de la moyenne), qui donne le contenu fréquentiel du signal.
+Pour les \textbf{snapshots}, nous calculons à chaque sortie le \textbf{minimum, le maximum, la moyenne et la variance} de la pression sur tout le domaine : le maximum suit l'amplitude du front d'onde, la variance l'étalement de l'énergie. Pour les \textbf{sismogrammes}, nous calculons les mêmes statistiques sur tous les instants de chaque récepteur, plus le \textbf{spectre d'amplitude} (FFT après retrait de la moyenne), qui donne le contenu fréquentiel.
 
 \begin{table}[htbp]\centering\small
 \caption{Classement des analyses et mise en œuvre in situ.}\label{tab:classement}
-\begin{tabularx}{\linewidth}{@{}p{3.6cm}p{3.6cm}L@{}}
+\begin{tabularx}{\linewidth}{@{}p{3.4cm}p{3.5cm}L@{}}
 \toprule
-Analyse & Classement & Mise en œuvre in situ / remplacement proposé \\
+Analyse & Classement & Mise en œuvre in situ ou remplacement \\
 \midrule
-min, max, moyenne (snapshot ou trace) & exacte en flux & réduction sur GPU ; accumulation pas à pas pour les récepteurs \\
-variance & exacte en flux & algorithme de Welford en double précision, fusion des résultats partiels de la réduction parallèle \\
-maximum \emph{temporel} d'un champ (carte d'amplitude) & exacte en flux, \textbf{approchée} en ad-hoc & mise à jour à chaque pas en in situ ; l'ad-hoc ne voit que les pas sauvegardés (section~\ref{sec:granu}) \\
-histogramme & exact en flux si les classes sont fixées à l'avance, approché sinon & bornes globales imposées (amplitude de référence) \\
-quantiles, médiane & nécessitent toutes les données & approximation à mémoire bornée (sketch) ; non retenue dans les mesures \\
-FFT d'une trace & nécessite toute la trace & trace conservée en mémoire GPU, puis FFT cuFFT en fin de simulation ; alternative exacte en flux : DFT à un nombre fini de fréquences choisies, accumulée à chaque pas \\
+min, max, moyenne & exacte en flux & réduction sur GPU ; accumulation pas à pas pour les récepteurs \\
+variance & exacte en flux & Welford en double précision, fusion des résultats partiels de la réduction parallèle \\
+maximum temporel d'un champ & exacte en flux, approchée en ad-hoc & mise à jour à chaque pas ; l'ad-hoc ne voit que les pas écrits (section~\ref{sec:granu}) \\
+histogramme & exact si les classes sont fixées à l'avance & bornes fixées sur une amplitude de référence \\
+quantiles, médiane & nécessitent toutes les données & approximation à mémoire bornée (non retenue) \\
+FFT d'une trace & nécessite toute la trace & trace gardée sur GPU, FFT cuFFT en fin de simulation ; ou DFT exacte en flux à quelques fréquences choisies \\
 \bottomrule
 \end{tabularx}
 \end{table}
 
-La FFT est le seul cas où l'in situ doit stocker l'intégralité du signal. C'est acceptable pour les sismogrammes (4 octets $\times$ nombre de pas $\times$ nombre de récepteurs, 24\,Ko ici), mais ce ne le serait pas pour un champ 3D.
+Les deux workflows font \textbf{le même travail} : mêmes 1\,499 pas, mêmes 30 instants d'analyse, mêmes statistiques. Les résultats ad-hoc et in situ sont comparés sur les mêmes données (60 contrôles réussis, écart maximal de $2{,}2\times10^{-9}$ sur les statistiques et de $2\times10^{-7}$ sur les spectres). Chaque étape est chronométrée séparément, pour distinguer \textbf{ce qui tient au workflow} (écrire puis relire) de \textbf{ce qui tient à l'outil} (NumPy contre C++/Kokkos).
 
-\subsection{Méthode de comparaison}
+\subsection{Snapshots : l'in situ gagne nettement}
 
-Les deux workflows font \textbf{le même travail} : mêmes 1\,499 pas, mêmes 30 instants d'analyse (intervalle 50), mêmes statistiques. Un contrôle numérique compare les résultats ad-hoc et in situ sur les mêmes données : l'écart maximal est de $2{,}2\times10^{-9}$ sur les statistiques des snapshots et de $2\times10^{-7}$ sur les spectres, et les 60 contrôles sont réussis (fichiers \code{\_validation.csv}). Pour séparer \textbf{ce qui tient au workflow} (écrire puis relire) de \textbf{ce qui tient à l'outil} (NumPy contre C++/Kokkos), chaque étape est chronométrée séparément.
+\fig{tp2/benchmarks/plots/snapshots.png}{0.85}{Statistiques des snapshots, ad-hoc binaire et in situ : workflow (temps externe), volume, calcul des statistiques et décomposition des coûts à L.}{fig:snap}
 
-\subsection{Snapshots : l'in situ gagne nettement}\label{sec:snap}
-
-\fig{tp2/benchmarks/plots/snapshots.png}{0.9}{Statistiques des snapshots, ad-hoc binaire et in situ : workflow, volume, calcul des statistiques et décomposition des coûts à L.}
-
-\begin{table}[htbp]\centering
-\caption{Statistiques des snapshots, GPU, médiane (min--max).}\label{tab:snap}
+\begin{table}[htbp]\centering\small
+\caption{Statistiques des snapshots, GPU, temps externe \code{workflow\_s}, médiane (min--max).}\label{tab:snap}
 \begin{tabular}{@{}lrrr@{}}
 \toprule
  & S & M & L \\
 \midrule
-Sans sortie ni analyse & 0,471\,s & 0,468\,s & 0,506\,s \\
-\textbf{Ad-hoc} (écriture, lecture, NumPy) & 1,31\,s & 1,30\,s & \textbf{1,58\,s} (1,38--2,12) \\
-\textbf{In situ} (réduction GPU) & 0,51\,s & 0,54\,s & \textbf{0,51\,s} (0,46--0,55) \\
+Sans sortie ni analyse & 0,47\mm{0,44}{0,50} & 0,47\mm{0,44}{0,53} & 0,51\mm{0,46}{0,62} \\
+\textbf{Ad-hoc} (écriture, lecture, NumPy) & 1,31\mm{1,06}{1,37} & 1,30\mm{1,19}{1,66} & \textbf{1,58}\mm{1,38}{2,12} \\
+\textbf{In situ} (réduction GPU) & 0,51\mm{0,48}{0,54} & 0,54\mm{0,49}{0,59} & \textbf{0,51}\mm{0,46}{0,55} \\
 Volume ad-hoc / in situ & 1,2\,Mo / 3,4\,Ko & 3,9\,Mo / 3,4\,Ko & 9,1\,Mo / 3,4\,Ko \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-Décomposition à L : en ad-hoc, l'écriture des snapshots coûte 0,72\,s et leur relecture 0,32\,s, contre 8,5\,ms pour le calcul NumPy. En in situ, la réduction GPU coûte 2,6\,ms et la copie du résultat 0,2\,ms. \textbf{Rapporté à un snapshot, l'ad-hoc coûte 36\,ms par analyse contre 0,1\,ms en in situ.}
-
-Le calcul NumPy est 3 fois plus lent que la réduction GPU (8,5\,ms contre 2,6\,ms) : c'est un effet de l'outil, mais il pèse moins de 1\,\% de l'écart entre les workflows. \textbf{L'écart vient du workflow : écrire puis relire 9\,Mo.} Le volume, lui, est indépendant de la taille du problème en in situ (3,4\,Ko de statistiques), alors qu'il croît comme le nombre de nœuds en ad-hoc.
-
-L'ad-hoc a aussi un coût caché : le \code{compute\_s} passe de 63\,ms à 79\,ms quand les snapshots sont écrits. Le champ est alloué en mémoire unifiée (UVM) : sa lecture par l'hôte pour l'écriture fait migrer des pages, qui doivent revenir sur le GPU au pas suivant.
-
-\paragraph{Fréquence inaccessible en ad-hoc.} En analysant les 1\,499 pas au lieu de 30, l'in situ prend 0,67\,s (statistiques : 124\,ms) et produit 168\,Ko. Le même travail en ad-hoc demanderait d'écrire 1\,499 snapshots, soit 450\,Mo à L et environ 50 fois l'écriture mesurée ci-dessus.
+À L, l'ad-hoc écrit les snapshots en 0,72\,s\mm{0,54}{1,30} et les relit en 0,32\,s, pour un calcul NumPy de 8,5\,ms ; l'in situ réduit le champ en 2,6\,ms et copie le résultat en 0,2\,ms. \textbf{Par snapshot, l'ad-hoc coûte 36\,ms contre 0,1\,ms en in situ.} NumPy est 3 fois plus lent que la réduction GPU, un effet de l'outil, mais qui pèse moins de 1\,\% de l'écart : \textbf{l'écart vient du workflow}, c'est-à-dire de l'écriture puis de la relecture de 9\,Mo. Le volume in situ ne dépend pas de la taille du problème, celui de l'ad-hoc croît comme le nombre de nœuds. L'in situ permet aussi une \textbf{fréquence inaccessible} en ad-hoc : analyser les 1\,499 pas coûte 0,67\,s et produit 168\,Ko, quand l'ad-hoc devrait écrire 450\,Mo.
 
 \subsection{Lieu du calcul et volume transféré}
 
-\fig{tp2/benchmarks/plots/statistiques_cpu_gpu.png}{0.9}{Statistiques calculées sur GPU, sur CPU après copie explicite, et sur CPU en mémoire unifiée : temps, données reçues par l'hôte, temps de propagation.}
+\fig{tp2/benchmarks/plots/statistiques_cpu_gpu.png}{0.85}{Statistiques calculées sur GPU, sur CPU après copie, et sur CPU en mémoire unifiée.}{fig:lieu}
 
-\begin{table}[htbp]\centering
-\caption{Trois façons de calculer les mêmes statistiques sur le champ produit par le solveur CUDA, à L, cumulées sur 30 analyses.}\label{tab:lieu}
+\begin{table}[htbp]\centering\small
+\caption{Trois façons de calculer les mêmes statistiques sur le champ CUDA, à L, cumulées sur 30 analyses, médiane (min--max).}\label{tab:lieu}
 \begin{tabular}{@{}lrrr@{}}
 \toprule
 Méthode & Analyse & Reçu par l'hôte & Propagation \\
 \midrule
-Réduction GPU, copie du résultat & 2,8\,ms & 1,2\,Ko & 63\,ms \\
-Copie explicite du champ, calcul CPU & 10,1\,ms & 8,3\,Mo & 63\,ms \\
-Lecture CPU directe en mémoire unifiée & 22\,ms & 8,3\,Mo (migrations) & \textbf{90\,ms} \\
+Réduction GPU, copie du résultat & 2,6\,ms\mm{2,56}{2,56} & 1,2\,Ko & 62,8\,ms\mm{62,8}{63,2} \\
+Copie explicite du champ, calcul CPU & 9,0\,ms\mm{9,0}{9,0} & 8,3\,Mo & 62,8\,ms\mm{62,7}{63,8} \\
+Lecture CPU directe en mémoire unifiée & 22\,ms\mm{22,0}{22,6} & 8,3\,Mo & \textbf{90\,ms}\mm{89,8}{90,9} \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-Calculer sur GPU évite de transférer 8\,Mo pour n'en garder qu'1\,Ko. La lecture directe en mémoire unifiée est la pire solution : elle est lente elle-même, et elle ralentit la propagation de 43\,\% parce que les pages doivent revenir sur le GPU. \textbf{Il faut réduire les données là où elles sont produites.}
+Calculer sur GPU évite de transférer 8\,Mo pour n'en garder qu'1\,Ko. La lecture directe en mémoire unifiée est la pire solution : elle ralentit aussi la propagation de 43\,\%. Les tableaux étant en mémoire unifiée, \textbf{chaque fois que l'hôte lit le champ, ses pages migrent vers le CPU, et le premier kernel GPU qui touche ensuite le champ paie leur retour}. C'est pourquoi la propagation, de 63 à 66\,ms sans sortie dans toutes nos campagnes, monte à 72--79\,ms dès que les snapshots sont écrits depuis l'hôte (TP1, ad-hoc du TP2, sorties pilotées). \textbf{Il faut réduire les données là où elles sont produites.}
 
-\subsection{Granularité temporelle et précision}\label{sec:granu}
+\subsection{Granularité temporelle}\label{sec:granu}
 
-\fig{tp2/benchmarks/plots/precision.png}{0.85}{Erreur sur le maximum et sur la moyenne temporelle en fonction de l'intervalle entre snapshots, normalisée par $\max|p|$.}
+\fig{tp2/benchmarks/plots/precision.png}{0.8}{Erreur sur le maximum et sur la moyenne temporelle selon l'intervalle entre snapshots, normalisée par $\max|p|$.}{fig:precision}
 
-Une exécution de référence analyse tous les pas ; on en extrait ce que verrait l'ad-hoc avec un snapshot tous les $k$ pas. Le tableau~\ref{tab:granu} donne l'erreur sur le maximum global de $|p|$, normalisée par ce maximum.
+Une exécution de référence analyse tous les pas ; on en extrait ce que verrait l'ad-hoc avec un snapshot tous les $k$ pas (figure~\ref{fig:precision} ; résultat déterministe).
 
-\begin{table}[htbp]\centering
+\begin{table}[htbp]\centering\small
 \caption{Erreur sur le maximum global de $|p|$ selon l'intervalle entre snapshots.}\label{tab:granu}
 \begin{tabular}{@{}lrrrrrr@{}}
 \toprule
@@ -291,86 +235,44 @@ L & 0 & 0,08\,\% & 0,4\,\% & 1,6\,\% & \textbf{11\,\%} & 17\,\% \\
 \end{tabular}
 \end{table}
 
-L'erreur vient du pic qui tombe entre deux sorties. Elle augmente avec la taille parce que le front d'onde, mieux résolu, est plus court : à intervalle fixe, on a plus de chances de manquer son maximum. La moyenne temporelle, elle, est insensible à la granularité (erreur $\le 5\times10^{-6}$) : un maximum est une statistique fragile, une moyenne une statistique robuste. \textbf{L'in situ, qui voit tous les pas, donne le maximum exact pour le même volume de sortie.}
+L'erreur vient du pic qui tombe entre deux sorties ; elle augmente avec la taille parce que le front, mieux résolu, est plus court. La moyenne temporelle y est insensible (erreur inférieure à $5\times10^{-6}$) : \textbf{un maximum est une statistique fragile, une moyenne une statistique robuste}. L'in situ, qui voit tous les pas, donne le maximum exact pour le même volume de sortie.
 
-\subsection{Slices}
+\subsection{Slices}\label{sec:slices}
 
-\fig{tp2/benchmarks/plots/slices.png}{0.9}{Image d'un plan XY à partir du champ complet ou d'une slice extraite pendant la simulation : workflow, volume, préparation et entrées/sorties, rendu.}
+\fig{tp2/benchmarks/plots/slices.png}{0.85}{Image d'un plan XY obtenue à partir du champ complet ou d'une slice extraite pendant la simulation.}{fig:slices}
 
-\begin{table}[htbp]\centering
-\caption{Production de la même image 2D d'un plan XY, à L.}\label{tab:slices}
-\begin{tabular}{@{}lrr@{}}
-\toprule
- & Champ complet puis extraction & Slice extraite en simulation \\
-\midrule
-Données brutes écrites & 9,10\,Mo & 0,23\,Mo ($\div$\,40) \\
-Extraction et copie GPU $\to$ hôte & --- & 1,4\,ms \\
-Écriture & 0,85\,s & 0,43\,s \\
-Lecture & 0,33\,s & 0,16\,s \\
-Rendu (Gnuplot) & 2,57\,s & 2,42\,s \\
-Workflow & 4,22\,s & 3,55\,s \\
-\bottomrule
-\end{tabular}
-\end{table}
-
-Le volume est divisé par 40, mais le temps d'écriture seulement par 2 : sur NFS, le coût par fichier (création et fermeture de 30 fichiers) domine dès que les fichiers sont petits. L'extraction elle-même est négligeable (1,4\,ms). Le workflow ne gagne que 16\,\%, car le rendu Gnuplot (environ 2,5\,s dans les deux cas) domine : c'est un effet de l'outil, pas du workflow. Le prix de la slice est qu'\textbf{on ne peut plus choisir un autre plan après la simulation}.
+Pour produire la même image d'un plan XY à L, extraire la slice pendant la simulation divise les données écrites par 40 (0,23\,Mo contre 9,1\,Mo) pour un coût d'extraction de 1,4\,ms. Le temps d'écriture n'est pourtant divisé que par 2 : 0,43\,s\mm{0,34}{0,52} contre 0,85\,s\mm{0,46}{1,15}. Dans cette campagne, écrire une slice coûte 14\,ms par pas, \textbf{aussi cher à S qu'à L} (0,41 contre 0,43\,s) et presque autant qu'un snapshot complet 40 fois plus gros : le coût dépend du nombre de fichiers et non de leur taille (chaque sortie crée un fichier de données et un fichier JSON de métadonnées). Nous revenons sur ce coût par fichier, qui varie d'une campagne à l'autre, en section~\ref{sec:surcout}. Le workflow ne gagne que 16\,\% (3,55\,s contre 4,22\,s), car le rendu Gnuplot (2,4 à 2,6\,s) est le même dans les deux cas : c'est l'outil, pas le workflow, qui limite. Le prix de la slice : on ne peut plus choisir un autre plan après coup.
 
 \subsection{Sismogrammes : l'in situ n'apporte rien}
 
-\fig{tp2/benchmarks/plots/sismogrammes.png}{0.9}{Statistiques des sismogrammes, ad-hoc binaire et in situ.}
-\fig{tp2/benchmarks/plots/fft.png}{0.9}{Statistiques et FFT des sismogrammes : NumPy en ad-hoc, cuFFT en in situ.}
+\fig{tp2/benchmarks/plots/fft.png}{0.85}{Statistiques et FFT des sismogrammes : NumPy en ad-hoc, cuFFT en in situ. La figure \code{sismogrammes.png} montre les statistiques seules.}{fig:fft}
 
-\begin{table}[htbp]\centering
-\caption{Sismogrammes, GPU, médiane (min--max).}\label{tab:sismo}
+\begin{table}[htbp]\centering\small
+\caption{Sismogrammes, GPU, temps externe \code{workflow\_s} en secondes, médiane (min--max).}\label{tab:sismo}
 \begin{tabular}{@{}lrrr@{}}
 \toprule
  & S & M & L \\
 \midrule
-Statistiques, ad-hoc & 0,54\,s & 0,64\,s & 0,56\,s (0,52--0,62) \\
-Statistiques, in situ & 0,54\,s & 0,50\,s & 0,52\,s (0,43--0,63) \\
-Statistiques et FFT, ad-hoc (NumPy) & 0,61\,s & 0,56\,s & 0,56\,s (0,50--0,74) \\
-Statistiques et FFT, in situ (cuFFT) & 0,85\,s & 0,87\,s & \textbf{0,87\,s} (0,80--1,01) \\
+Statistiques, ad-hoc & 0,54\mm{0,51}{0,57} & 0,64\mm{0,48}{0,74} & 0,56\mm{0,52}{0,62} \\
+Statistiques, in situ & 0,54\mm{0,47}{0,62} & 0,50\mm{0,47}{0,68} & 0,52\mm{0,43}{0,63} \\
+Statistiques et FFT, ad-hoc (NumPy) & 0,61\mm{0,50}{0,72} & 0,56\mm{0,54}{0,65} & 0,56\mm{0,50}{0,74} \\
+Statistiques et FFT, in situ (cuFFT) & 0,85\mm{0,81}{0,88} & 0,87\mm{0,84}{0,97} & \textbf{0,87}\mm{0,80}{1,01} \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-Les intervalles des statistiques se recouvrent : il n'y a \textbf{pas de différence mesurable}. Le volume écrit en ad-hoc n'est que de 24\,Ko (4 récepteurs $\times$ 1\,499 pas $\times$ 4 octets), écrit et relu en quelques millisecondes ; il n'y a rien à économiser. Le calcul in situ est même plus coûteux (8\,ms, une mise à jour à chaque pas) que le calcul NumPy en un bloc (0,2\,ms), sans que cela se voie sur le workflow.
+Pour les statistiques, les intervalles se recouvrent : \textbf{pas de différence mesurable}. Les traces ne pèsent que 24\,Ko, écrites et relues en quelques millisecondes : il n'y a rien à économiser. La FFT in situ est même \textbf{plus lente} : le noyau cuFFT est 14 fois plus rapide que NumPy (21\,\textmu s contre 281\,\textmu s), mais le premier appel à \code{cufftPlan1d} coûte \textbf{0,30\,s}\mm{0,30}{0,31}. Ce temps est inchangé quand les modules CUDA sont chargés dès le démarrage (\code{CUDA\_MODULE\_LOADING=EAGER}) : c'est une initialisation interne de cuFFT, un coût fixe qui ne serait amorti qu'avec beaucoup plus de traces.
 
-La FFT in situ est \textbf{plus lente} : 0,87\,s contre 0,56\,s. Le noyau cuFFT est 14 fois plus rapide que NumPy (21\,\textmu s contre 281\,\textmu s), mais la création du plan coûte \textbf{0,305\,s} (0,304--0,308). Ce temps est celui du premier appel à \code{cufftPlan1d}, qui initialise la bibliothèque : il reste de 0,30\,s quand les modules CUDA sont chargés dès le démarrage (\code{CUDA\_MODULE\_LOADING=EAGER}, 3 exécutions, \url{tp3/results/fft_plan/}), alors que le temps d'initialisation de la simulation ne change pas. Ce n'est donc pas un effet du chargement paresseux des modules, mais une initialisation interne de cuFFT. Ce coût fixe, payé une fois par exécution, est indépendant de la taille du problème : il ne serait amorti qu'avec beaucoup plus de récepteurs ou de pas. À notre échelle, \textbf{l'ad-hoc est le bon choix pour les sismogrammes}.
-
-\subsection{Conclusions séparées}
-
-\begin{itemize}
-\item \textbf{Snapshots} : l'in situ est nettement avantageux (workflow divisé par 3, volume divisé par 2\,600 à L), et l'avantage croît avec la taille puisque le volume ad-hoc croît en $N^3$ alors que celui des statistiques est constant. Il donne en plus le maximum exact, que l'ad-hoc manque de 11\,\% à L.
-\item \textbf{Sismogrammes} : le volume est trop petit pour que l'in situ apporte un gain en temps ; dans le cas de la FFT, il ajoute même un coût fixe. C'est une conclusion négative : écrire les traces et les analyser après coup reste le meilleur choix, et préserve toute la flexibilité.
-\end{itemize}
+\textbf{Conclusions séparées.} Pour les \textbf{snapshots}, l'in situ divise le workflow par 3 et le volume par 2\,600 à L, et l'avantage croît avec la taille ; il donne en plus le maximum exact. Pour les \textbf{sismogrammes}, il n'apporte aucun gain en temps et peut ajouter un coût fixe : écrire les traces et les analyser après coup reste le meilleur choix, et garde toute la flexibilité.
 
 \subsection{Scalabilité et extrapolation à 19 milliards de nœuds}\label{sec:scal}
 
-\fig{tp2/benchmarks/plots/scalabilite.png}{0.9}{Scalabilité à ordre fixe sous la condition CFL : mesures et modèles (pas de temps, taille d'un champ, propagation CPU et GPU).}
+\fig{tp2/benchmarks/plots/scalabilite.png}{0.85}{Scalabilité à ordre fixe sous la condition CFL : mesures et modèles.}{fig:scal}
 
-\paragraph{Modèle à ordre fixe.} Avec $N$ éléments par axe, un champ contient $O(N^3)$ valeurs. Sous la condition CFL, le pas de temps est proportionnel à la taille d'un élément : le nombre de pas pour une durée physique fixée croît comme $N$, et le calcul total comme $N^4$. Une sortie tous les $k$ pas produit un volume en $N^4$ ; une sortie à intervalle physique fixe, en $N^3$ ; une slice, en $N^2$.
+\textbf{Modèle.} Avec $N$ éléments par axe à ordre fixe, un champ contient $O(N^3)$ valeurs. Sous la condition CFL, le pas de temps est proportionnel à la taille d'un élément : le nombre de pas croît comme $N$, le calcul comme $N^4$. Une sortie tous les $k$ pas produit un volume en $N^4$, une sortie à intervalle physique fixe en $N^3$, une slice en $N^2$. \textbf{Mesures} (cas \code{scaling\_cfl}, S à L) : les exposants mesurés valent 2,89 pour la taille d'un champ, 1,01 pour le nombre de pas et 3,88 pour le calcul CPU, conformes au modèle. Sur GPU, l'exposant n'est que de 1,20 : \textbf{le GPU est sous-occupé}, et ses temps à L sont dominés par la latence de lancement des kernels. \afaire{exposant GPU et débit (nœud-pas/s) mesurés avec les points XL 40, 80, 120, \code{tp2/benchmarks/results/tp2\_xl\_gpu.csv}}. Faute de mieux, le calcul est extrapolé avec le débit mesuré à L ($1{,}64\times10^9$ nœud-pas/s), une hypothèse pessimiste (tableau~\ref{tab:hyp} en annexe).
 
-\paragraph{Confrontation aux mesures} (cas \code{scaling\_cfl}, dt ajusté à la CFL). L'exposant mesuré vaut 2,89 pour la taille d'un champ (modèle : 3), 1,01 pour le nombre de pas (modèle : 1) et 3,88 pour le calcul CPU (modèle : 4). Sur GPU, il n'est que de \textbf{1,20} : le GPU est sous-occupé et ces tailles ne montrent pas le régime asymptotique. Nous n'utilisons donc pas cet exposant pour extrapoler, mais un débit mesuré en nœud-pas par seconde, qui est pessimiste (un GPU saturé serait plus rapide).
-
-\begin{table}[htbp]\centering
-\caption{Hypothèses de l'extrapolation (script \code{tp2/benchmarks/extrapolation\_19e9.py}, mesures à L).}\label{tab:hyp}
-\begin{tabularx}{\linewidth}{@{}lL@{}}
-\toprule
-Hypothèse & Valeur \\
-\midrule
-Nœuds & $19\times10^9$, soit 1\,334 éléments par axe à l'ordre 2 ($\times$\,66,7 par rapport à L) \\
-Pas de temps sous CFL & 10\,336 (155 à L, croissance linéaire) \\
-Octets par nœud et par snapshot & 4,40 (mesuré) \\
-Débit de calcul GPU & $1{,}64\times10^9$ nœud-pas/s (mesuré à L) \\
-Débit d'écriture & 11,6\,Mo/s mesuré (NFS, petits fichiers) ; 100\,Mo/s (NFS à 1\,Gb/s saturé) ; 100\,Go/s (système de fichiers parallèle d'un supercalculateur, hypothèse) \\
-Coût des statistiques in situ & 1,24\,ns par nœud et par analyse (mesuré) \\
-\bottomrule
-\end{tabularx}
-\end{table}
-
-\begin{table}[htbp]\centering
-\caption{Volumes et temps d'écriture extrapolés à 19 milliards de nœuds.}\label{tab:extrap}
+\begin{table}[htbp]\centering\small
+\caption{Volumes et temps d'écriture extrapolés à 19 milliards de nœuds (10\,336 pas sous CFL).}\label{tab:extrap}
 \begin{tabular}{@{}lrrrr@{}}
 \toprule
 Sortie & Volume & NFS mesuré & 100\,Mo/s & 100\,Go/s \\
@@ -384,227 +286,248 @@ Sismogrammes, 10\,000 récepteurs & 0,41\,Go & 36\,s & 4\,s & 4\,ms \\
 \end{tabular}
 \end{table}
 
-Le calcul représenterait \textbf{33\,h sur un GPU équivalent}, soit environ 2\,min sur 1\,000 GPU si l'on suppose une scalabilité parfaite. Le problème ne tient de toute façon pas sur un GPU : il faut au moins 380\,Go pour deux champs de pression et les coordonnées. La mémoire GPU de notre processus, relevée avec \code{nvidia-smi} pendant l'exécution, reste de 164\,Mio de 2 à 20 éléments par axe (\url{tp3/results/memoire_gpu/}) : c'est le contexte CUDA. Les tableaux du solveur sont alloués en mémoire unifiée (\code{Kokkos::SharedSpace}), que \code{nvidia-smi} n'attribue pas au processus, et ils ne pèsent que quelques Mo à L. Cette mesure ne permet donc pas d'estimer la mémoire par nœud ; nous gardons la borne inférieure calculée à partir de la taille des champs. Les statistiques in situ ajouteraient 12\,min sur un GPU, soit \textbf{0,6\,\% du calcul}. Leur part diminue avec la taille (4\,\% à L), car le calcul croît en $N^4$ et les analyses en $N^3$ à nombre de sorties fixé.
-
-\paragraph{Lecture.} Même avec un système de fichiers parallèle à 100\,Go/s, écrire un snapshot tous les 50 pas (2,9\,min) prend plus de temps que le calcul réparti sur 1\,000 GPU (2\,min), avant même de relire les 17\,To pour les analyser. Le calcul se divise par le nombre de GPU, mais la bande passante du système de fichiers est partagée : plus la machine est grande, plus les sorties dominent. C'est la situation de notre GPU sous-occupé, poussée à l'extrême.
+Le calcul prendrait \textbf{33\,h sur un GPU équivalent}, soit 2\,min sur 1\,000 GPU avec une scalabilité parfaite. Il ne tient pas sur un GPU : à 32 octets par nœud et 116 octets par élément, les tableaux occupent environ 880\,Go. \textbf{Coût des statistiques.} À L, une réduction prend 85\,\textmu s pour lire 276\,Ko : c'est presque uniquement la latence de lancement, et extrapoler ce coût par nœud n'a pas de sens. Nous le modélisons par la bande passante mémoire : une réduction lit le champ une fois, soit 76\,Go, en \textbf{0,21\,s} à 360\,Go/s (valeur constructeur de la RTX 4000 Ada). Les 30 analyses coûtent alors 6\,s, et une analyse \textbf{à chaque pas} 36\,min, soit \textbf{1,8\,\% du calcul} extrapolé ; ce pourcentage augmenterait si le calcul, lui aussi, profitait d'un GPU mieux occupé. \afaire{coût d'une réduction mesuré aux points XL}. Surtout, \textbf{même avec un système de fichiers parallèle à 100\,Go/s, écrire un snapshot tous les 50 pas (2,9\,min) prend plus de temps que le calcul sur 1\,000 GPU} : le calcul se divise entre les GPU, la bande passante du système de fichiers non.
 
 % ======================================================================
-\section{Traitements in situ avancés (TP3)}
+\section{Traitements in situ avancés}
 
 \subsection{Visualisation in situ}
 
-\paragraph{Ce que l'on gagne.} À L, produire 30 images PPM (P6, couleurs calculées sur GPU) pendant la simulation ajoute \textbf{89\,ms} au temps total (0,287\,s contre 0,198\,s sans traitement), dont 24\,ms d'écriture. Les 30 images pèsent \textbf{152\,Ko}, contre 9,1\,Mo de snapshots pour l'ad-hoc (divisé par 60). L'ad-hoc équivalent du TP2 (écriture des slices, relecture, rendu) ajoutait 3,0\,s au workflow. Cette comparaison mêle cependant le workflow et l'outil : l'ad-hoc produit un PNG haute résolution avec Gnuplot, l'in situ une image de $41\times41$ pixels (un pixel par nœud du plan). Le gain qui tient au workflow est la suppression de l'écriture et de la relecture des données brutes ; le reste tient à l'outil.
+\fig{tp3/benchmarks/plots/ppm_cpu_gpu.png}{0.8}{Images PPM produites pendant la simulation, couleurs calculées sur GPU ou sur CPU. Temps interne \code{total\_s}.}{fig:ppm}
 
-\fig{tp3/benchmarks/plots/ppm_cpu_gpu.png}{0.85}{Images PPM produites pendant la simulation : couleurs calculées sur GPU ou sur CPU.}
+\textbf{Ce que l'on gagne.} Produire 30 images PPM pendant la simulation (format binaire P6, couleurs calculées sur GPU) ajoute \textbf{89\,ms} au temps interne : 0,287\,s\mm{0,284}{0,300} contre 0,198\,s\mm{0,197}{0,203} sans traitement, pour \textbf{152\,Ko} d'images contre 9,1\,Mo de snapshots. Le format texte P3 est 4 fois plus gros, et calculer les couleurs sur CPU oblige à rapatrier les valeurs du plan (tableau~\ref{tab:ppm} en annexe). L'ad-hoc équivalent du TP2 ajoutait 3,0\,s au workflow, mais cette comparaison mêle workflow et outil : un PNG Gnuplot haute résolution d'un côté, une image de $41\times41$ pixels (un pixel par nœud du plan) de l'autre. Ce qui tient au workflow, c'est la suppression de l'écriture et de la relecture des données brutes.
 
-\begin{table}[htbp]\centering
-\caption{Visualisation in situ à L, médiane.}\label{tab:ppm}
-\begin{tabular}{@{}lrrr@{}}
-\toprule
- & Temps total & Images & Lu par l'hôte \\
-\midrule
-Sans traitement & 0,198\,s & --- & --- \\
-PPM P6, couleurs GPU & 0,287\,s & 152\,Ko & 151\,Ko \\
-PPM P6, couleurs CPU & 0,316\,s & 152\,Ko & 202\,Ko \\
-PPM P3 (texte), couleurs GPU & 0,312\,s & 602\,Ko & 151\,Ko \\
-\bottomrule
-\end{tabular}
-\end{table}
+\textbf{Cartes cumulées.} Les cartes d'amplitude maximale, d'énergie et de temps d'arrivée sont mises à jour à \textbf{chaque pas} pour 10,8\,ms au total et 1,1\,Mo de mémoire GPU. Reconstituées en ad-hoc à partir des 30 snapshots, elles sont fausses (figure~\ref{fig:cartes}) : l'amplitude maximale est sous-estimée de 11 à 24\,\% selon la taille, les temps d'arrivée sont retardés jusqu'à 537\,ms, et 0,8\,\% des nœuds n'ont aucune arrivée détectée à S.
 
-Le format binaire P6 est 4 fois plus petit que le format texte P3, et calculer les couleurs sur GPU ne rapatrie que les octets de l'image. \code{fsync} ajoute environ 30\,ms pour 30 images, soit le même coût par fichier qu'au TP1.
+\fig{tp3/benchmarks/plots/cartes_precision.png}{0.8}{Erreur des cartes reconstituées à partir de 30 snapshots par rapport aux cartes in situ. Échelle logarithmique pour les deux erreurs normalisées (amplitude maximale et somme de $p^2$), linéaire pour les arrivées manquées et les retards.}{fig:cartes}
 
-\paragraph{Cartes cumulées.} Les cartes d'amplitude maximale, d'énergie et de temps d'arrivée sont mises à jour à \textbf{chaque pas} (1\,499 mises à jour) pour 10,8\,ms au total, 1,1\,Mo de mémoire GPU et 1,9\,Mo écrits à la fin. Reconstituer la même information en ad-hoc demanderait d'écrire tous les pas. À partir des 30 snapshots disponibles, l'ad-hoc se trompe (figure~\ref{fig:cartes}) :
-\begin{itemize}
-\item l'erreur maximale sur l'amplitude atteint 11 à 24\,\% du maximum selon la taille (RMSE de 0,3 à 0,7\,\%) ;
-\item le retard sur le temps d'arrivée va jusqu'à 537\,ms (30\,ms en moyenne) ;
-\item à S, l'arrivée est complètement manquée pour 0,8\,\% des nœuds.
-\end{itemize}
-
-\begin{figure}[htbp]\centering
-\includegraphics[width=0.9\linewidth]{tp3/benchmarks/plots/cartes_precision.png}
-\caption{Erreur des cartes reconstituées à partir de 30 snapshots, par rapport aux cartes in situ mises à jour à chaque pas (échelle logarithmique).}\label{fig:cartes}
-\end{figure}
-
-\paragraph{Ce que l'on perd.} On ne garde que des images : la palette, la normalisation, le plan et la résolution sont fixés avant le lancement. Une normalisation fixe suppose de connaître l'amplitude à l'avance ; une normalisation glissante l'évite mais rend les images non comparables entre elles (figure \code{normalisation.png}). On ne peut plus calculer une autre grandeur sur le champ.
+\textbf{Ce que l'on perd.} On ne garde que des images : palette, normalisation, plan et résolution sont fixés avant le lancement. Une normalisation fixe suppose de connaître l'amplitude à l'avance ; une normalisation glissante l'évite, mais les images ne sont plus comparables entre elles.
 
 \subsection{Compression}
 
-Deux familles ont été mesurées sur GPU, à L (script \url{scripts/benchmarks/bench_tp3_compress.py}, données \url{tp3/results/compress_gpu/}) :
-\begin{itemize}
-\item une compression \textbf{sans perte} : codage par plages (RLE), éventuellement après un codage différentiel (delta) ;
-\item une \textbf{quantification} avec perte : demi-précision (f16), entiers sur 16 ou 8 bits avec un facteur d'échelle par snapshot (int16, int8).
-\end{itemize}
-Le taux est mesuré par rapport au champ float32 (4 octets par nœud). L'erreur est mesurée sur chaque snapshot : RMSE normalisée par $\max|p|$, et écart relatif sur la variance, une des statistiques de la section 3. On retient la pire valeur sur les 30 snapshots.
+Nous avons mesuré sur GPU, à L, une compression \textbf{sans perte} (codage par plages, RLE, éventuellement après un codage différentiel) et une \textbf{quantification} avec perte (demi-précision f16, entiers sur 16 ou 8 bits avec un facteur d'échelle par snapshot). Le taux est calculé par rapport au float32 ; l'erreur est la pire sur les 30 snapshots.
 
-\begin{table}[htbp]\centering
-\caption{Compression des 30 snapshots à L, GPU, médiane. Temps cumulés sur les 30 snapshots.}\label{tab:compress}
+\begin{table}[htbp]\centering\small
+\caption{Compression des 30 snapshots à L, GPU. Temps cumulés sur les 30 snapshots, médiane (min--max) ; taux et erreurs déterministes.}\label{tab:compress}
 \begin{tabular}{@{}lrrrrrr@{}}
 \toprule
-Configuration & Taux & Stocké & RMSE norm. & Écart variance & Compression & Écriture \\
+Configuration & Taux & Stocké & RMSE norm. & Écart var. & Compression (ms) & Écriture (ms) \\
 \midrule
-raw+rle (sans perte) & 0,53 & 15,6\,Mo & 0 & 0 & 12,9\,ms & 292\,ms \\
-f16+rle & 1,26 & 6,6\,Mo & $1\times10^{-4}$ & 0,42\,\% & 13,9\,ms & 178\,ms \\
-int16+rle & 1,69 & 4,9\,Mo & $<10^{-4}$ & $<0{,}01$\,\% & 12,8\,ms & 152\,ms \\
-int8+rle & \textbf{3,90} & \textbf{2,1\,Mo} & 0,23\,\% & 0,82\,\% & 11,3\,ms & 98\,ms \\
-int8+delta+rle & 3,89 & 2,1\,Mo & 0,23\,\% & 0,82\,\% & 11,7\,ms & 104\,ms \\
-\midrule
-int8 seul (sans RLE) & 4,00 & 2,1\,Mo & \multicolumn{2}{c}{identique à int8+rle} & --- & --- \\
+raw+rle (sans perte) & 0,53 & 15,6\,Mo & 0 & 0 & 12,9\mm{12,1}{14,2} & 292\mm{269}{306} \\
+f16+rle & 1,26 & 6,6\,Mo & $1\times10^{-4}$ & 0,42\,\% & 13,9\mm{13,3}{14,7} & 178\mm{172}{192} \\
+int16+rle & 1,69 & 4,9\,Mo & $<10^{-4}$ & $<0{,}01$\,\% & 12,8\mm{12,2}{13,1} & 152\mm{133}{161} \\
+int8+rle & 3,90 & 2,1\,Mo & 0,23\,\% & 0,82\,\% & 11,3\mm{11,1}{12,6} & 98\mm{91}{110} \\
+int8+delta+rle & 3,89 & 2,1\,Mo & 0,23\,\% & 0,82\,\% & 11,7\mm{11,3}{13,1} & 104\mm{103}{112} \\
+int8 seul & \textbf{4,00} & 2,1\,Mo & 0,23\,\% & 0,82\,\% & --- & --- \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-\paragraph{La compression sans perte ne marche pas sur ce champ.} Le RLE appliqué aux flottants \emph{double} la taille (taux 0,53) : deux valeurs voisines du champ de pression ne sont presque jamais identiques au bit près, et chaque valeur isolée coûte une valeur plus un compteur. Après quantification, le RLE ne fait que réduire le gain (int8 : 3,90 contre 4,00 sans RLE, int16 : 1,69 contre 2,00), et le codage différentiel n'apporte rien (3,89). Les seules plages exploitables sont les zéros en avant du front d'onde dans les premiers snapshots. \textbf{Tout le gain vient de la quantification}, c'est-à-dire d'une perte d'information choisie.
+\textbf{La compression sans perte ne marche pas sur ce champ} (tableau~\ref{tab:compress}). Appliqué aux flottants, le RLE \emph{double} la taille : deux valeurs voisines ne sont presque jamais identiques au bit près. Le champ n'a pas non plus de zones nulles à compresser : le schéma explicite étend le support de la solution d'un élément par pas, si bien qu'après quelques dizaines de pas tous les nœuds portent une valeur non nulle, même infime (à S, la médiane de $|p|$ vaut $10^{-21}$ à $t = 0{,}05$\,s). Après quantification, le RLE ne fait que réduire le gain (3,90 contre 4,00 en int8), et le codage différentiel n'apporte rien. \textbf{Tout le gain vient de la quantification}, c'est-à-dire d'une perte d'information choisie. À taille égale, l'int16 est bien plus précis que le f16 (variance exacte à $10^{-4}$ près contre 0,42\,\%), car une échelle commune convient mieux qu'une précision relative à un champ dont on connaît l'amplitude.
 
-\paragraph{Erreur et impact sur les analyses.}
-\begin{itemize}
-\item En \textbf{int16}, l'erreur est invisible : RMSE inférieure à $10^{-4}$ et variance exacte à $10^{-4}$ près. Les conclusions de la section 3 sont inchangées, pour un volume divisé par 2.
-\item En \textbf{int8}, la RMSE vaut 0,23\,\% de $\max|p|$ et la variance est faussée d'au plus 0,8\,\%, pour un volume divisé par 4.
-\item Le \textbf{f16} a la même taille que l'int16 mais une erreur 40 fois plus grande sur la variance (0,42\,\%). Sa précision est relative à chaque valeur, et les petites valeurs du champ, loin du front, perdent leurs derniers chiffres. Une échelle commune (int16) convient mieux à un champ dont on connaît l'amplitude.
-\end{itemize}
-\paragraph{Combien de bits faut-il ?} Pour le savoir, nous avons relancé les analyses de la section 3 sur les snapshots reconstruits après une quantification sur 4 à 16 bits, en S, M et L (configuration de référence, CPU, une exécution : ces résultats ne dépendent pas de la machine ; données \url{tp3/results/p2/quant_*}). La figure~\ref{fig:bits} compare chaque conclusion à celle obtenue sur les snapshots exacts.
+\fig{tp3/results/p2/figures/bits_vs_conclusions.png}{0.85}{Quantification sur $N$ bits : (a) erreur maximale et borne théorique, (b) erreur sur l'énergie $\sum p^2$, (c) écart sur le rayon du front d'onde, (d) écart sur sa vitesse. Le f16 est représenté par les marqueurs creux.}{fig:bits}
 
-\begin{figure}[htbp]\centering
-\IfFileExists{../tp3/results/p2/figures/bits_vs_conclusions.png}{%
-\includegraphics[width=\linewidth]{tp3/results/p2/figures/bits_vs_conclusions.png}}{\afaire{figure bits\_vs\_conclusions.png}}
-\caption{Quantification sur $N$ bits : (a) erreur maximale et borne théorique, (b) erreur sur l'énergie $\sum p^2$, (c) écart sur le rayon du front d'onde, (d) écart sur sa vitesse. Le f16 est représenté par les marqueurs creux.}\label{fig:bits}
-\end{figure}
+\textbf{Combien de bits faut-il ?} Nous avons relancé les analyses de la section 3 sur les snapshots reconstruits après une quantification sur 4 à 16 bits, en S, M et L (résultats déterministes). L'erreur maximale suit exactement la borne théorique $1/\bigl(2(2^{N-1}-1)\bigr)$, soit 0,39\,\% en int8 (figure~\ref{fig:bits}). En int8, l'énergie est faussée de 0,6 à 0,8\,\%, la vitesse du front de moins de 1\,\%, et le rayon du front se décale de 19 à 56\,m, moins d'un espacement entre nœuds (50 à 100\,m) : le front est détecté au nœud voisin. \textbf{À partir de 12 bits, toutes les conclusions sont identiques} à celles des données exactes, pour un volume divisé par 2,7.
 
-\begin{itemize}
-\item L'erreur maximale suit exactement la borne théorique $1/\bigl(2(2^{N-1}-1)\bigr)$ : 0,39\,\% de $\max|p|$ en int8, $1{,}5\times10^{-5}$ en int16, à toutes les tailles.
-\item L'\textbf{énergie} est faussée de 0,6 à 0,8\,\% en int8, de moins de 0,15\,\% en int10 et de moins de 0,03\,\% en int12.
-\item Le \textbf{rayon du front} se décale de 19 à 56\,m en int8, soit moins d'un espacement entre nœuds (100, 67 et 50\,m à S, M et L) : le front est détecté au nœud voisin. Il se décale de 8 à 18\,m en int10, et pas du tout à partir de 12 bits.
-\item La \textbf{vitesse du front}, ajustée sur 11 ou 12 positions, varie de moins de 1\,\% en int8 et de moins de 0,25\,\% en int10. En dessous de 8 bits, l'écart atteint 4\,\% et n'est plus régulier.
-\item \textbf{À partir de 12 bits, toutes les conclusions sont identiques} à celles des données exactes, pour un volume divisé par 2,7.
-\item Le f16 conserve le front et l'énergie à mieux que 0,5\,\% près, mais son erreur maximale (0,3 à 1,9\,\%) dépasse celle de l'int8. Pour la même taille, l'int16 est meilleur sur tous les critères.
-\end{itemize}
+\fig{tp3/results/p2/figures/bornes.png}{0.85}{Quantification à S avec un facteur d'échelle calculé par snapshot ou fixé globalement ($A_{\max}=1{,}90$).}{fig:bornes}
 
-\afaire{figure \code{bornes.png} : bornes par snapshot contre bornes globales (run \code{quant\_S\_global}).}
+\textbf{Bornes par snapshot ou bornes globales.} Fixer le facteur d'échelle une fois pour toutes, sur l'amplitude maximale d'une exécution de référence ($A_{\max}=1{,}90$ à S, atteinte à $t = 0{,}30$\,s), économise une réduction par snapshot. Aucune valeur n'est écrêtée (compteur de saturation nul dans tous les runs), mais les conclusions deviennent fausses \emph{quel que soit le nombre de bits} (figure~\ref{fig:bornes}), et pour deux raisons. (1) Le snapshot initial ($t = 0$) a une amplitude de $2{,}3\times10^{-6}$, \textbf{840\,000 fois plus faible} que $A_{\max}$ : elle est inférieure à un pas de quantification même sur 16 bits (32\,767 niveaux), et ce snapshot est entièrement mis à zéro, d'où l'erreur de 100\,\% de la figure~\ref{fig:bornes}(a). En int16, c'est la \emph{seule} erreur : le rayon du front de ce snapshot passe de 200 à 0\,m, et cet unique point biaise de 12\,\% l'ajustement de la vitesse. (2) Après le pic, les snapshots sont 4,6 à 23 fois plus faibles que $A_{\max}$ : en int8, il ne leur reste que 6 à 28 niveaux, et le front de 20 snapshots sur 30 est décalé de 16 à 200\,m. \textbf{Le facteur d'échelle doit suivre chaque snapshot} ; il ne coûte qu'une réduction sur GPU et 4 octets par fichier.
 
-\paragraph{Comparer à la granularité.} L'erreur de l'int8 (0,23\,\%) est 50 fois plus petite que l'erreur commise par l'ad-hoc sur le maximum à cause de la granularité temporelle (11\,\% à L, un snapshot tous les 50 pas, section~\ref{sec:granu}). Pour le même volume, on peut écrire 4 fois plus de snapshots en int8, un tous les 12 pas environ. L'erreur sur le maximum tombe alors entre 0,4\,\% (10 pas) et 1,6\,\% (20 pas). \textbf{Mieux vaut des snapshots fréquents et quantifiés que des snapshots rares et exacts.}
+\textbf{Comparaison avec la granularité.} L'erreur de l'int8 (0,23\,\% en RMSE) est 50 fois plus petite que l'erreur de l'ad-hoc sur le maximum due à la granularité (11\,\% à L). À volume égal, on peut écrire 4 fois plus de snapshots int8 (un tous les 12 pas), ce qui ramène l'erreur sur le maximum entre 0,4 et 1,6\,\%. \textbf{Mieux vaut des snapshots fréquents et quantifiés que des snapshots rares et exacts.}
 
-\paragraph{Où quantifier.} Le tableau~\ref{tab:quant} compare la quantification sur l'hôte (le champ entier est copié, puis quantifié sur CPU) et sur GPU (seul le résultat quantifié est copié). Données \url{tp3/results/p2/timings_cuda/}, configuration L, sans RLE.
+\textbf{Où quantifier.} Quantifier sur GPU est 8 fois plus rapide que sur l'hôte (0,026\,ms contre 0,22\,ms par snapshot) et divise par 4 les octets rapatriés (69\,Ko contre 276\,Ko). Le surcoût interne à L est de 0,11\,s, contre 0,16\,s pour la quantification sur l'hôte et 1,70\,s pour écrire les mêmes snapshots en CSV dans la même campagne ; la propagation n'est pas ralentie (tableau~\ref{tab:quant} en annexe). \textbf{Compromis retenu : int8 quantifié sur GPU, bornes par snapshot, sans RLE}, et 12 bits si les conclusions doivent être identiques à celles des données exactes.
 
-\begin{table}[htbp]\centering
-\caption{Quantification sur l'hôte ou sur GPU, L, médiane par snapshot. Le temps total est comparé à l'exécution sans sortie (0,220\,s).}\label{tab:quant}
+\subsection{Pistes supplémentaires : sorties pilotées et pilotage}
+
+Les sorties ne sont plus écrites à intervalle fixe mais déclenchées par des indicateurs calculés sur GPU : région d'intérêt (ROI), détection d'un événement, intervalle adaptatif selon la variation du champ, arrêt anticipé quand l'amplitude tombe sous 20\,\% de son pic (dans la ROI ou dans tout le domaine). Dans ce banc, \textbf{les snapshots sont écrits en CSV}, d'où des temps d'écriture plus élevés qu'en binaire.
+
+\begin{table}[htbp]\centering\small
+\caption{Sorties pilotées, GPU, L, snapshots CSV, médiane (min--max). Octets rapportés à la sortie régulière ; tableau complet en annexe (tableau~\ref{tab:driven}).}\label{tab:drivencourt}
 \begin{tabular}{@{}lrrrr@{}}
 \toprule
-Configuration & Quantification & Lu par l'hôte & Temps total & Surcoût \\
+Scénario & Snapshots & Octets & Propagation (ms) & Écriture (s) \\
 \midrule
-Snapshots float32 en CSV & --- & --- & 1,922\,s & +1,70\,s \\
-int8, quantification CPU & 0,22\,ms & 276\,Ko & 0,376\,s & +0,157\,s \\
-int8, quantification GPU & \textbf{0,026\,ms} & \textbf{69\,Ko} & \textbf{0,331\,s} & \textbf{+0,111\,s} \\
-int16, quantification CPU & 0,21\,ms & 276\,Ko & 0,398\,s & +0,179\,s \\
-int16, quantification GPU & 0,025\,ms & 138\,Ko & 0,393\,s & +0,173\,s \\
+Régulier, sans indicateurs & 30 & 100\,\% & 71,8\mm{71,7}{72,3} & 1,62\mm{1,58}{1,66} \\
+Région d'intérêt & 30 & 2,0\,\% & 67,3\mm{67,2}{67,4} & 0,16\mm{0,14}{0,17} \\
+Événement & 18 & 1,3\,\% & 65,9\mm{65,8}{65,9} & 0,09\mm{0,09}{0,15} \\
+Adaptatif, seuil 0,05 & 202 & 693\,\% & 64,6\mm{64,4}{65,0} & 10,8\mm{10,7}{11,0} \\
+Arrêt global (prématuré, pas 408) & 9 & 29\,\% & 20,3\mm{18,6}{20,4} & 0,49\mm{0,47}{0,50} \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-Quantifier sur GPU est 8 fois plus rapide et divise par 4 (int8) ou par 2 (int16) les octets rapatriés sur l'hôte. On retrouve la conclusion de la section 3 : il faut réduire les données là où elles sont produites. Le temps de propagation n'est pas modifié (écarts de $\pm3$\,\%, dans la dispersion). Sur CPU, la même quantification coûte 1 à 2\,\% du temps total, puisque le calcul y domine.
+\textbf{Ce que l'in situ rend possible} est impossible en ad-hoc : décider d'écrire \emph{avant} d'écrire, et arrêter le calcul. La région d'intérêt et la détection d'événement réduisent le volume à 1 ou 2\,\% (tableau~\ref{tab:drivencourt}). Le prix est d'abord le coût des indicateurs, 16\,ms à L : 23 à 27\,\% de la propagation sur GPU, mais 0,4 à 0,9\,\% sur CPU, car c'est un coût presque fixe (une réduction et deux nombres copiés par vérification). C'est surtout \textbf{le choix des seuils à l'aveugle} : le même seuil adaptatif de 0,2 produit 72, 30 ou 47 snapshots selon la taille, et un seuil de 0,05 produit 7 fois plus de données que la sortie régulière.
 
-\paragraph{Compromis retenu.} \textbf{int8 quantifié sur GPU, sans RLE} pour les analyses statistiques et le suivi du front : volume divisé par 4, surcoût de 0,11\,s à L contre 0,44\,s pour écrire les mêmes snapshots en float32 binaire (TP1), erreur inférieure à 1\,\% sur l'énergie et la vitesse, et bien inférieure à celle de la granularité temporelle. \textbf{12 bits} si les conclusions doivent être identiques à celles des données exactes (volume divisé par 2,7) ; l'int16 n'apporte rien de plus pour nos analyses.
+\textbf{Pourquoi la propagation varie.} Les écarts de propagation sont nets (dispersion inférieure à 0,5\,ms) et s'expliquent par la mémoire unifiée (section 3.3) : l'écriture d'un snapshot CSV lit le champ depuis l'hôte, et le premier kernel qui touche ensuite le champ paie le retour des pages. En sortie régulière, c'est le pas de propagation suivant (71,8\,ms) ; en ROI, seules les pages de la région migrent (67,3\,ms) ; en adaptatif, c'est la copie du champ de référence, faite sur GPU juste après chaque écriture et comptée hors propagation, d'où 64,6\,ms malgré 202 snapshots.
 
-\subsection{Pistes supplémentaires}
+\fig{tp3/results/p2/driven_arret_amorti/driven_decisions.png}{0.62}{Simulation longue (L, 3\,s, bords réellement absorbants) : amplitude maximale dans le domaine ou dans la ROI, snapshots écrits (traits bleus) et arrêt anticipé (trait rouge).}{fig:arret}
 
-\paragraph{Sorties pilotées par la simulation.} Les sorties ne sont plus écrites à intervalle fixe mais déclenchées par des indicateurs calculés sur GPU pendant la simulation :
-\begin{itemize}
-\item une région d'intérêt (ROI), où l'on n'écrit que le sous-domaine ;
-\item la détection d'un événement ;
-\item un intervalle adaptatif, qui dépend de la variation du champ ;
-\item un arrêt anticipé, lorsque l'onde a quitté la zone d'intérêt (ROI) ou le domaine (global).
-\end{itemize}
-Des bords absorbants de 400\,m sont ajoutés pour que l'onde puisse quitter le domaine. Les snapshots de ce banc sont écrits en CSV : seules les tailles relatives et le temps de calcul sont à comparer.
+\textbf{Les bords absorbants.} Le banc ajoute des bords absorbants de 400\,m, mais avec la largeur d'amortissement par défaut de \code{semproxy} ($\delta = 0{,}015$\,m dans $\sigma = 0{,}15\,e^{-(d/\delta)^2}$, où $d$ est en mètres), \textbf{seuls les nœuds situés exactement sur le bord sont amortis} : l'onde est presque entièrement réfléchie et reste dans le domaine. Avec $\delta = 133$\,m, la variance du champ décroît 4 fois plus vite (facteur 197 contre 45 entre 0,6 et 2,9\,s), sans que l'onde quitte complètement le domaine en 3\,s. La campagne de temps du tableau~\ref{tab:drivencourt} a été faite avec le réglage par défaut : cela ne change pas le coût des indicateurs, mais les nombres de snapshots en dépendent.
 
-\begin{table}[htbp]\centering
-\caption{Sorties pilotées, GPU, L, médiane (\url{tp3/results/p2/driven_cuda_20/}). Octets rapportés à la sortie régulière ; coût des indicateurs rapporté au temps de propagation.}\label{tab:driven}
-\small
-\begin{tabular}{@{}lrrrrr@{}}
-\toprule
-Scénario & Snapshots & Octets & Propagation & Écriture & Indicateurs \\
-\midrule
-Régulier, sans indicateurs & 30 & 100\,\% & 71,8\,ms & 1,62\,s & --- \\
-Régulier (avec indicateurs) & 30 & 100\,\% & 73,3\,ms & 1,53\,s & 23\,\% \\
-Région d'intérêt & 30 & 2,0\,\% & 67,3\,ms & 0,16\,s & 24\,\% \\
-Événement & 18 & 1,3\,\% & 65,9\,ms & 0,09\,s & 24\,\% \\
-Adaptatif, seuil 0,05 & 202 & 693\,\% & 64,6\,ms & 10,8\,s & 27\,\% \\
-Adaptatif, seuil 0,2 & 47 & 161\,\% & 64,0\,ms & 2,59\,s & 27\,\% \\
-Adaptatif, seuil 0,5 & 21 & 71\,\% & 63,9\,ms & 1,08\,s & 27\,\% \\
-Arrêt ROI & 18 & 1,3\,\% & 65,9\,ms & 0,13\,s & 24\,\% \\
-\textbf{Arrêt global (pas 408)} & 9 & 29\,\% & \textbf{20,3\,ms} & 0,49\,s & 24\,\% \\
-Combiné & 21 & 1,5\,\% & 63,9\,ms & 0,10\,s & 25\,\% \\
-\bottomrule
-\end{tabular}
-\end{table}
+\textbf{Les décisions d'arrêt sont-elles justes ?} Nous avons rejoué les scénarios sur une simulation de 3\,s avec $\delta = 133$\,m (L, pas CFL, une vérification par pas ; résultats de décisions, déterministes), figure~\ref{fig:arret}. \textbf{L'arrêt global se trompe} : il coupe la simulation à $t = 0{,}40$\,s, au même instant qu'avec les bords réfléchissants, alors que l'onde n'a \emph{pas encore atteint} la région d'intérêt, où elle arrive vers 0,6\,s. Le critère relatif au pic confond l'atténuation géométrique de l'onde, qui s'étale en s'éloignant de la source, avec sa sortie du domaine ; les bords n'y sont pour rien. Le gain d'un facteur 3,5 sur la propagation est donc un faux gain ; il faudrait un critère absolu ou fondé sur l'énergie restant dans le domaine. L'arrêt sur la ROI se déclenche à $t = 1{,}46$\,s avec 0,6\,\% du volume régulier (contre 1,8\,s avec les bords réfléchissants, où l'amplitude réfléchie oscillait autour du seuil). \textbf{Une décision in situ est irréversible}, et rien dans les données écrites ne signale qu'elle était fausse.
 
-\begin{itemize}
-\item \textbf{Ce que l'in situ rend possible} est impossible en ad-hoc : décider d'écrire \emph{avant} d'écrire, et arrêter le calcul. La région d'intérêt et la détection d'événement réduisent le volume à 1 ou 2\,\%. L'arrêt global intervient au pas 408 sur 1\,499 à L (494 à M, 496 à S) et divise le temps de propagation par 3,5.
-\item \textbf{L'arrêt ROI ne se déclenche jamais} en 1,5\,s : l'onde, réfléchie et atténuée par les bords, reste au-dessus du seuil dans la région d'intérêt. Il se comporte alors comme le scénario événement.
-\item \textbf{Le prix est d'abord le coût des indicateurs.} Ils coûtent 16\,ms à L, soit 23 à 27\,\% du temps de propagation sur GPU, contre 0,4 à 0,9\,\% sur CPU (\code{driven\_openmp\_20}). Ce coût est presque fixe (une réduction et la copie de deux nombres par vérification) ; il pèse lourd face à un calcul GPU très court, et deviendrait négligeable sur un GPU saturé.
-\item \textbf{Le prix est surtout le choix des seuils à l'aveugle.} Le même seuil adaptatif de 0,2 produit 72 snapshots à S, 30 à M et 47 à L. Un seuil trop bas (0,05) produit 7 fois plus de données que la sortie régulière, et son temps d'écriture (10,8\,s) dépasse de loin le gain de toutes les autres stratégies.
-\end{itemize}
-\afaire{décisions d'arrêt sur une simulation longue (\code{driven\_arret}, \code{--timemax 3}) et figure \code{driven\_decisions.png}.}
+\textbf{Pilotage interactif.} La simulation relit un fichier de commande tous les $k$ pas pour modifier ses paramètres en cours d'exécution. Le surcoût interne vaut 0,38\,s pour $k = 1$ (une lecture sur NFS par pas, environ 0,25\,ms) et 0,07\,s pour $k = 10$ ou $100$, dans la dispersion de la référence (1,86 à 1,94\,s).
 
-\paragraph{Pilotage interactif (steering).} La simulation relit un fichier de commande tous les $k$ pas, ce qui permet de modifier ses paramètres pendant l'exécution. À L, le surcoût par rapport à la même exécution sans pilotage vaut 0,38\,s pour $k=1$ (une lecture par pas, environ 0,25\,ms par lecture sur NFS), et 0,07\,s pour $k = 10$ ou $k = 100$, ce qui est dans la dispersion. Un contrôle tous les 10 pas suffit et ne coûte presque rien.
+\subsection{Surcoût de chaque traitement}\label{sec:surcout}
 
-\subsection{Surcoût de chaque traitement}
-
-Le tableau~\ref{tab:surcout} rassemble le surcoût de chaque traitement à L, sur GPU, par rapport à une exécution sans sortie ni traitement de la même campagne. Nous le donnons en secondes : un pourcentage serait trompeur, car le temps de référence (0,2\,s) contient 0,14\,s d'initialisation.
-
-\begin{table}[htbp]\centering
-\caption{Surcoût de chaque traitement in situ à L, GPU, médiane, comparé à l'écriture des snapshots complets.}\label{tab:surcout}
+\begin{table}[htbp]\centering\small
+\caption{Surcoût de chaque traitement in situ à L, GPU : médiane du temps interne avec le traitement moins médiane sans traitement, dans la même campagne ; entre parenthèses, min et max du temps avec traitement moins la médiane de référence.}\label{tab:surcout}
 \begin{tabularx}{\linewidth}{@{}Lrr@{}}
 \toprule
-Traitement & Surcoût & Volume écrit (30 sorties) \\
+Traitement & Surcoût & Volume écrit \\
 \midrule
-\emph{Référence : snapshots float32 en binaire (TP1)} & \emph{+0,44\,s} & \emph{9,1\,Mo} \\
-\emph{Référence : snapshots float32 en CSV} & \emph{+1,70\,s} & \emph{56\,Mo} \\
+\emph{Référence : snapshots float32 binaires (TP1) / CSV} & \emph{+0,44\,s\mm{0,35}{0,54} / +1,70\,s\mm{1,69}{1,71}} & \emph{9,1\,Mo / 56\,Mo} \\
 \midrule
-Statistiques sur GPU (réduction et copie du résultat) & +2,8\,ms & 3,4\,Ko \\
-Slice 2D (extraction, copie, écriture) & +0,43\,s & 0,23\,Mo \\
-Images PPM P6, couleurs sur GPU & +0,089\,s & 152\,Ko \\
-Cartes d'amplitude, d'énergie et d'arrivée (mises à jour à chaque pas) & +0,083\,s & 1,9\,Mo \\
-Quantification int8 sur GPU, écriture & +0,111\,s & 2,1\,Mo \\
-Quantification int8 et RLE & +0,165\,s & 2,1\,Mo \\
-Indicateurs des sorties pilotées & +0,016\,s & selon le scénario \\
-Pilotage, contrôle tous les 10 pas & $\approx$ +0,07\,s & --- \\
+Statistiques sur GPU (temps de la réduction) & +2,6\,ms\mm{2,56}{2,56} & 3,4\,Ko \\
+Slice 2D (extraction, copie, écriture) & +0,43\,s\mm{0,34}{0,52} & 0,23\,Mo \\
+Images PPM P6, couleurs sur GPU & +0,089\,s\mm{0,086}{0,102} & 152\,Ko \\
+Cartes d'amplitude, d'énergie et d'arrivée, à chaque pas & +0,083\,s\mm{0,071}{0,097} & 1,9\,Mo \\
+Quantification int8 sur GPU, sans RLE & +0,11\,s\mm{0,10}{0,13} & 2,1\,Mo \\
+Indicateurs des sorties pilotées & +0,016\,s\mm{0,016}{0,017} & selon le scénario \\
+Pilotage, contrôle tous les 10 pas & +0,07\,s\mm{0,06}{0,12} & --- \\
 \bottomrule
 \end{tabularx}
 \end{table}
 
-Tous les traitements in situ coûtent moins que l'écriture des snapshots qu'ils remplacent. Ceux qui ne produisent presque rien (statistiques, indicateurs) coûtent quelques millisecondes. Ceux qui écrivent des fichiers (slice, images, cartes, données quantifiées) coûtent de 0,08 à 0,4\,s, et ce coût suit davantage le \emph{nombre} de fichiers que leur taille : la slice, 40 fois plus petite qu'un snapshot, coûte encore 0,43\,s pour 30 fichiers sur NFS.
+Nous donnons le surcoût en secondes : en pourcentage, il serait trompeur, car le temps de référence (0,2\,s) contient 0,14\,s d'initialisation. Tous les traitements coûtent moins que l'écriture des snapshots qu'ils remplacent (tableau~\ref{tab:surcout}). Ceux qui ne produisent presque rien coûtent quelques millisecondes ; ceux qui écrivent des fichiers coûtent 0,08 à 0,4\,s.
+
+\textbf{Le coût d'un fichier sur NFS.} Tous ces traitements écrivent 30 fichiers, mais pour des coûts par pas très différents : 1,6\,ms pour une image PPM, 3,3\,ms pour un fichier int8, 14\,ms pour une slice. Trois causes se cumulent. (1) \textbf{Le périmètre mesuré} : le temps d'écriture PPM s'arrête avant la fermeture, qui est le moment où NFS envoie les données (0,6\,ms par image sans la fermeture, 1,6\,ms avec) ; les autres écrivains comptent la fermeture et un \code{stat}. (2) \textbf{Le nombre de fichiers par pas} : une slice ou un snapshot binaire écrit un fichier de données et un fichier JSON, une image ou un fichier int8 un seul. (3) \textbf{L'état du serveur NFS}, qui change d'une campagne à l'autre : dans la campagne de compression, le coût d'un fichier suit $2{,}3\,\text{ms} + \text{taille}/70\,\text{Mo/s}$ ; dans celle du TP2, une slice de 7,6\,Ko coûte autant qu'un snapshot de 276\,Ko. Le nombre de fichiers compte donc autant que leur taille, et un temps d'écriture ne se compare qu'à l'intérieur d'une même campagne. \afaire{micro-banc d'écriture dans une seule campagne (\code{tp1/benchmarks/bench\_ecriture.py}) : coût par fichier selon la taille et la séquence d'appels}.
 
 % ======================================================================
 \section{Discussion}
 
 \subsection{Quand l'in situ est indispensable, quand il est inutile}
 
-\afaire{rédiger à partir des éléments suivants :}
-\begin{itemize}
-\item indispensable quand le volume brut croît avec le domaine (champs 3D) et que les sorties dominent déjà le temps (89\,\% à L sur GPU) ; quand l'analyse a besoin de tous les pas (maximum, temps d'arrivée) ; à 19 milliards de nœuds, pour tout ce qui touche aux champs 3D ;
-\item inutile quand le volume est déjà petit (sismogrammes) ; contre-productif quand un coût fixe n'est pas amorti (plan cuFFT, 0,3\,s) ;
-\item sur NFS, les gains en temps sont plus faibles que les gains en volume, à cause du coût par fichier.
-\end{itemize}
+L'in situ est \textbf{indispensable} dans trois situations mesurées dans ce projet. D'abord, \textbf{quand le volume brut croît avec le domaine et que les sorties dominent déjà} : c'est le cas des champs 3D, dont l'écriture et la relecture occupent 89\,\% du temps sur GPU à L et qui représenteraient 2,5 à 17\,To à 19 milliards de nœuds, contre 3,4\,Ko de statistiques. Ensuite, \textbf{quand l'analyse a besoin de tous les pas} : un maximum ou un temps d'arrivée calculés sur des snapshots espacés sont faux (11 à 24\,\% sur l'amplitude, jusqu'à 537\,ms sur les arrivées), alors que l'in situ les donne exactement pour quelques millisecondes. Enfin, \textbf{quand les données sont sur le GPU} : les réduire sur place évite de transférer le champ et de ralentir la propagation.
+
+Il est \textbf{inutile} quand le volume est déjà petit : les sismogrammes pèsent 24\,Ko ici et 0,4\,Go pour 10\,000 récepteurs à 19 milliards de nœuds. Il est \textbf{contre-productif} quand un coût fixe n'est pas amorti, comme l'initialisation de cuFFT. Enfin, son gain en temps est plus faible que son gain en volume dès que les fichiers sont petits, car sur NFS chaque fichier a un coût fixe, et presque nul quand l'outil domine (rendu de 2,5\,s).
 
 \subsection{Flexibilité}
 
-\afaire{rédiger à partir de l'expérience du projet :}
+Ce projet nous a fait payer concrètement la perte de flexibilité, de quatre façons :
 \begin{itemize}
-\item pertes : analyse non prévue impossible (autre plan de coupe, autre statistique), seuils et normalisations à fixer avant le lancement, données complètes non conservées, débogage plus difficile ;
-\item gains : analyses à une fréquence inaccessible en ad-hoc (cartes à chaque pas, statistiques à chaque pas pour 168\,Ko), résultats disponibles pendant la simulation, possibilité d'arrêter la simulation ou d'adapter les sorties.
+\item \textbf{des paramètres fixés à l'avance qui se révèlent mauvais} : les bornes de quantification globales faussent toutes les conclusions, même sur 16 bits, et le seuil adaptatif doit être réglé à nouveau pour chaque taille ;
+\item \textbf{des décisions irréversibles} : l'arrêt global coupe la simulation avant l'arrivée de l'onde dans la région d'intérêt, et nous ne l'avons vu qu'en relançant une simulation complète ;
+\item \textbf{des analyses impossibles après coup} : une slice fixe le plan, une image la palette, une statistique la grandeur calculée ;
+\item \textbf{une validation qui repose sur l'ad-hoc} : chaque traitement in situ a été vérifié contre une analyse ad-hoc des mêmes données (60 contrôles au TP2, cartes et quantification au TP3). C'est aussi en traçant le champ complet sur 3\,s que nous avons vu que les bords absorbants ne fonctionnaient pas.
 \end{itemize}
+En échange, l'in situ permet d'\textbf{analyser tous les pas} (1\,499 analyses pour 168\,Ko, cartes mises à jour à chaque pas), de \textbf{décider pendant le calcul} (n'écrire que 2\,\% du volume) et d'\textbf{agir sur la simulation en cours} (pilotage tous les 10 pas, pour un coût dans la dispersion). Notre conclusion : l'in situ ne remplace pas l'ad-hoc, il s'appuie sur lui. On explore et on valide en ad-hoc sur un petit cas, puis on fixe les analyses et les seuils validés pour la grande simulation.
 
 \subsection{Proposition pour 19 milliards de nœuds}
 
-\afaire{rédiger à partir des éléments suivants :}
-\begin{itemize}
-\item \textbf{sauvegarder} les sismogrammes complets (0,4\,Go pour 10\,000 récepteurs : la flexibilité de l'ad-hoc pour un coût négligeable), et quelques snapshots complets compressés pour les points de reprise et les analyses non prévues ;
-\item \textbf{calculer in situ} les statistiques (3,4\,Ko, 0,6\,\% du calcul), les cartes d'amplitude et de temps d'arrivée, les slices et les images ;
-\item \textbf{compresser} les snapshots conservés, avec le nombre de bits qui préserve les conclusions de la section 3 ;
-\item \textbf{piloter} les sorties : régions d'intérêt, arrêt anticipé.
-\end{itemize}
+\begin{table}[htbp]\centering\small
+\caption{Proposition pour une simulation de 19 milliards de nœuds (10\,336 pas sous CFL).}\label{tab:propo}
+\begin{tabularx}{\linewidth}{@{}p{3.2cm}Lr@{}}
+\toprule
+Choix & Contenu et justification & Volume \\
+\midrule
+\textbf{Sauvegarder} & sismogrammes complets de 10\,000 récepteurs : la flexibilité de l'ad-hoc (FFT, filtres) pour un coût négligeable & 0,4\,Go \\
+\textbf{Compresser} & 6 snapshots complets (un toutes les 0,25\,s) en int8, quantifiés sur GPU avec des bornes par snapshot : reprise et analyses non prévues & 125\,Go \\
+\textbf{Calculer in situ} & statistiques à chaque pas (environ 2\,\% du calcul selon le modèle en bande passante) ; slices et images de 30 instants ; cartes d'amplitude et d'arrivée sur ces plans, à chaque pas & $\approx$\,1\,Go \\
+\textbf{Piloter} & sorties restreintes aux régions d'intérêt et déclenchées par l'événement ; arrêt anticipé seulement avec un critère absolu, validé sur un petit cas ; contrôle tous les 10 pas & --- \\
+\midrule
+\textbf{Total} & au lieu de 2,5\,To (30 snapshots float32) ou 17\,To (un tous les 50 pas) & $\approx$\,130\,Go \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Les snapshots conservés sont en int8, car l'erreur introduite (0,4\,\% au plus) est bien inférieure à celle d'un intervalle de sortie plus grand et préserve l'énergie et la vitesse du front à 1\,\% près ; on passerait à 12 bits (190\,Go) pour des analyses qui doivent être identiques aux données exactes. Les statistiques sont calculées à chaque pas, ce qui donne les maxima exacts : une réduction ne lit le champ qu'une fois, et son coût (0,21\,s par analyse sur un GPU équivalent, ou environ 0,2\,ms sur chacun de 1\,000 GPU, plus une réduction entre GPU) reste faible devant celui d'un pas de calcul. Le volume écrit (tableau~\ref{tab:propo}) est divisé par 20 par rapport à la sortie minimale en float32, et par plus de 100 par rapport à une sortie tous les 50 pas.
 
 % ======================================================================
 \section{Conclusion}
 
-\afaire{trois ou quatre phrases chiffrées qui répondent à la question.}
+Le traitement in situ est utile quand les données produites sont volumineuses et que les sorties limitent déjà la simulation : sur notre GPU, il divise par 3 le temps du workflow des snapshots et par 2\,600 leur volume, et il est la seule façon d'obtenir des analyses exactes sur tous les pas. Il est inutile pour les petites données comme les sismogrammes, où il n'apporte que des coûts fixes. Son coût en temps est faible, toujours inférieur à celui de l'écriture qu'il remplace ; son vrai coût est la flexibilité, car chaque analyse, chaque seuil et chaque échelle doivent être fixés et validés avant le lancement, et une mauvaise décision est irréversible. À 19 milliards de nœuds, où le calcul se répartit entre les GPU mais pas la bande passante du système de fichiers, ce compromis devient incontournable : nous écririons environ 130\,Go au lieu de 2,5 à 17\,To.
+
+% ======================================================================
+\clearpage
+\appendix
+\section{Données brutes et scripts}\label{ann:donnees}
+
+\begin{table}[H]\centering\small
+\caption{Emplacement des données brutes et des scripts dans le dépôt. Les figures sont dans le dossier \url{plots/} voisin des scripts, ou dans \url{tp3/results/p2/figures/}.}\label{tab:donnees}
+\begin{tabularx}{\linewidth}{@{}p{2.6cm}LL@{}}
+\toprule
+Partie & Données brutes & Scripts \\
+\midrule
+Référence ad-hoc & \url{tp1/benchmarks/results/benchmarks_20261212T115950*} (buffered), \url{benchmarks_20261212T121924*} (fsync) & \url{tp1/benchmarks/run_benchmarks.py}, \url{plot_benchmarks.py} \\
+Ad-hoc / in situ & \url{tp2/benchmarks/results/tp2_buffered_*}, \url{tp2_fsync_*}, \url{tp2_xl_gpu*} & \url{tp2/benchmarks/run_tp2_benchmarks.py}, \url{plot_tp2_benchmarks.py}, \url{extrapolation_19e9.py} \\
+Visualisation & \url{tp3/benchmarks/results/tp3_buffered_gpu*}, \url{tp3_fsync_gpu*} & \url{tp3/benchmarks/benchmark_tp3_visu.py}, \url{plot_tp3_mesures.py} \\
+Compression & \url{tp3/results/compress_gpu/} & \url{scripts/benchmarks/bench_tp3_compress.py} \\
+Quantification & \url{tp3/results/p2/timings_*}, \url{quant_*} & \url{tp3/benchmarks/bench_p2_timings.py}, \url{tp3/compression/run_tp2_quant.sh}, \url{plot_bits.py} \\
+Sorties pilotées & \url{tp3/results/p2/driven_*}, \url{eponge/} & \url{tp3/driven/bench_driven.py} \\
+Instrumentation, écriture & \url{tp3/results/sondes/}, \url{tp1/benchmarks/results/ecriture/} & \url{tp3/benchmarks/bench_sondes.py}, \url{tp1/benchmarks/bench_ecriture.py}, \url{scripts/campagne_complements.sh} \\
+Mémoire GPU, cuFFT & \url{tp3/results/memoire_gpu/}, \url{tp3/results/fft_plan/} & commandes dans \url{tp3/MESURES_P2.md} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Chaque campagne enregistre un JSON décrivant la machine, les paramètres, le commit, les options CMake et les empreintes des exécutables. La mémoire relevée par \code{nvidia-smi} (\url{tp3/results/memoire_gpu/}) reste de 164\,Mio de 2 à 20 éléments : c'est le contexte CUDA, car les tableaux, alloués en mémoire unifiée, ne sont pas attribués au processus ; la mémoire du tableau~\ref{tab:config} est donc calculée à partir des tableaux alloués. La compilation CUDA avec CUDA 13.4 nécessite un correctif local de Kokkos~4.1 (appel \code{cudaMemPrefetch\-Async}), décrit dans le fichier \url{tp2/benchmarks/archives/implementation.md}.
+
+\section{Tableaux complémentaires}
+
+\begin{table}[H]\centering\small
+\caption{Hypothèses de l'extrapolation à 19 milliards de nœuds (script \url{tp2/benchmarks/extrapolation_19e9.py}, mesures à L).}\label{tab:hyp}
+\begin{tabularx}{\linewidth}{@{}lL@{}}
+\toprule
+Nœuds & $19\times10^9$, soit 1\,334 éléments par axe à l'ordre 2 ($\times$\,66,7 par rapport à L) \\
+Pas de temps sous CFL & 10\,336 (155 à L, croissance linéaire) \\
+Octets par nœud et par snapshot & 4,40 (mesuré) \\
+Débit de calcul GPU & $1{,}64\times10^9$ nœud-pas/s (mesuré à L, GPU sous-occupé, donc pessimiste) \\
+Débit d'écriture & 11,6\,Mo/s mesuré (NFS, petits fichiers) ; 100\,Mo/s (NFS à 1\,Gb/s saturé) ; 100\,Go/s (système de fichiers parallèle, hypothèse) \\
+Coût d'une analyse statistique & 85\,\textmu s mesuré à L (latence de lancement, non extrapolable) ; à 19 milliards de nœuds, une lecture du champ (76\,Go) à 360\,Go/s, soit 0,21\,s \\
+Mémoire & 32 octets par nœud et 116 octets par élément, soit environ 880\,Go \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{table}[H]\centering\small
+\caption{Visualisation in situ à L, temps interne \code{total\_s}, médiane (min--max).}\label{tab:ppm}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+ & Temps interne & Images & Lu par l'hôte \\
+\midrule
+Sans traitement & 0,198\,s\mm{0,197}{0,203} & --- & --- \\
+PPM P6, couleurs GPU & 0,287\,s\mm{0,284}{0,300} & 152\,Ko & 151\,Ko \\
+PPM P6, couleurs CPU & 0,316\,s\mm{0,306}{0,332} & 152\,Ko & 202\,Ko \\
+PPM P3 (texte), couleurs GPU & 0,312\,s\mm{0,288}{0,340} & 602\,Ko & 151\,Ko \\
+Trois cartes à chaque pas & 0,281\,s\mm{0,269}{0,295} & 1,9\,Mo & --- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[H]\centering\small
+\caption{Quantification sur l'hôte ou sur GPU, L, temps interne \code{total\_s}, médiane (min--max) ; quantification médiane par snapshot ; référence sans sortie de la même campagne : 0,220\,s\mm{0,219}{0,225}.}\label{tab:quant}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Configuration & Quantification & Lu par l'hôte & Temps interne & Surcoût \\
+\midrule
+Snapshots float32 en CSV & --- & --- & 1,922\,s\mm{1,911}{1,933} & +1,70\,s \\
+int8, quantification CPU & 0,22\,ms & 276\,Ko & 0,376\,s\mm{0,335}{0,509} & +0,157\,s \\
+int8, quantification GPU & 0,026\,ms & 69\,Ko & 0,331\,s\mm{0,323}{0,350} & +0,111\,s \\
+int16, quantification CPU & 0,21\,ms & 276\,Ko & 0,398\,s\mm{0,358}{0,420} & +0,179\,s \\
+int16, quantification GPU & 0,025\,ms & 138\,Ko & 0,393\,s\mm{0,381}{0,423} & +0,173\,s \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[H]\centering\small
+\caption{Sorties pilotées, GPU, L, snapshots CSV, bords du réglage par défaut (\url{tp3/results/p2/driven_cuda_20/}), médiane. Dispersion de la propagation inférieure à 0,6\,ms sauf pour l'arrêt global (18,6 à 20,4\,ms). Coût des indicateurs rapporté au temps de propagation.}\label{tab:driven}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Scénario & Snapshots & Octets & Propagation & Écriture & Indicateurs \\
+\midrule
+Régulier, sans indicateurs & 30 & 100\,\% & 71,8\,ms & 1,62\,s & --- \\
+Régulier, avec indicateurs & 30 & 100\,\% & 73,4\,ms & 1,53\,s & 23\,\% \\
+Région d'intérêt & 30 & 2,0\,\% & 67,3\,ms & 0,16\,s & 24\,\% \\
+Événement & 18 & 1,3\,\% & 65,9\,ms & 0,09\,s & 24\,\% \\
+Adaptatif, seuil 0,05 & 202 & 693\,\% & 64,6\,ms & 10,9\,s & 27\,\% \\
+Adaptatif, seuil 0,2 & 47 & 161\,\% & 64,0\,ms & 2,59\,s & 27\,\% \\
+Adaptatif, seuil 0,5 & 21 & 71\,\% & 63,9\,ms & 1,08\,s & 27\,\% \\
+Arrêt ROI & 18 & 1,3\,\% & 65,9\,ms & 0,13\,s & 24\,\% \\
+Arrêt global (prématuré, pas 408) & 9 & 29\,\% & 20,3\,ms & 0,49\,s & 24\,\% \\
+Combiné & 21 & 1,5\,\% & 63,8\,ms & 0,10\,s & 25\,\% \\
+\bottomrule
+\end{tabular}
+\end{table}
 
 \end{document}

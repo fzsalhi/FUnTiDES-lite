@@ -1,0 +1,13 @@
+Effet de la largeur de la gaussienne d'amortissement (--taper-delta) des bords absorbants.
+Taille L (20 elements par axe, ordre 2), 3 s, pas de temps CFL (--auto-dt), bords de 400 m,
+statistiques in situ tous les 10 pas. Build OpenMP local (4 threads) ; resultat de precision,
+independant de la machine.
+
+for td in 0.015 133; do
+  OMP_NUM_THREADS=4 build-openmp/bin/semproxy --ex 20 --ey 20 --ez 20 --timemax 3 --auto-dt --quiet \
+    --boundaries-size 400 --taper-delta $td --stats-interval 10 --stats-mode gpu \
+    --stats-file stats_taper_$td.csv --rcv-file data/receivers.csv
+done
+
+0.015 m est la valeur par defaut de semproxy : sigma = 0.15 exp(-(d/delta)^2) est nul des que d
+depasse quelques centimetres, seuls les noeuds du bord sont amortis.

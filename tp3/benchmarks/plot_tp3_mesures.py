@@ -199,9 +199,9 @@ def main():
         curves = lambda extract: [('P3 texte', p3, extract), ('P6 binaire', p6,
             extract)]
         save('ppm_formats', 'Meme image : PPM texte ou binaire',
-            [line('Simulation et visualisation', 'Temps total (s)',
-            curves(val('wall_s'))), line('Fichiers PPM produits',
-            'Taille cumulee (Mio)', curves(val('ppm_bytes', 1 / 2 ** 20))),
+            [line('Simulation et visualisation', 'Temps interne (s)',
+            curves(val('total_s'))), line('Fichiers PPM produits',
+            'Taille cumulee (Mo)', curves(val('ppm_bytes', 1e-6))),
             line('Encodage des pixels', 'Temps cumule (ms)', curves(val('ppm_encode_s',
             1000))), line('Ecriture et synchronisation', 'Temps cumule (ms)',
             curves(total('ppm_write_s', 'ppm_fsync_s')))])
@@ -210,12 +210,11 @@ def main():
             ('Image calculee sur GPU', 'ppm_gpu_P6', extract)]
         save('ppm_cpu_gpu',
             'Simulation CUDA : generation des memes images sur CPU ou GPU',
-            [line('Simulation et visualisation', 'Temps total (s)',
-            curves(val('wall_s'))), line('Extraction, couleurs et retour RGB',
+            [line('Simulation et visualisation', 'Temps interne (s)',
+            curves(val('total_s'))), line('Extraction, couleurs et retour RGB',
             'Temps cumule (ms)', curves(total('ppm_extract_s', 'ppm_color_s',
             'ppm_copy_s'))), line('Pressions utiles CPU / RGB et maximum GPU',
-            'Donnees logiques cumulees (Mio)', curves(val('ppm_host_bytes', 1 / 2
-            ** 20))), line('Propagation de l onde sur GPU', 'Temps cumule (ms)',
+            'Donnees logiques cumulees (Mo)', curves(val('ppm_host_bytes', 1e-6))), line('Propagation de l onde sur GPU', 'Temps cumule (ms)',
             curves(val('compute_s', 1000)))])
     frame_path = args.input.with_name(args.input.stem + '_frames.csv')
     if frame_path.exists() and has(p6, 'normalization_fixed', 'normalization_running'):
@@ -247,18 +246,18 @@ def main():
         baseline = {(r['size'], r['run']): float(r['wall_s']) for r in rows
             if r['mode'] == 'baseline'}
         save('cartes_cout', 'Cartes calculees a chaque pas : cout et memoire',
-            [line('Simulation, ecriture et images finales', 'Temps total (s)',
-            [('Sans traitement', 'baseline', val('wall_s')), ('Trois cartes',
-            'maps_all', val('wall_s'))]), line('Mise a jour des cartes',
+            [line('Simulation, ecriture et images finales', 'Temps interne (s)',
+            [('Sans traitement', 'baseline', val('total_s')), ('Trois cartes',
+            'maps_all', val('total_s'))]), line('Mise a jour des cartes',
             'Temps cumule (ms)', [(label, mode, val('maps_update_s', 1000)) for (label,
             mode) in maps]), line('Mises a jour, copies, fichiers et images finales',
             'Temps cumule (ms)', [(label, mode, total('maps_update_s', 'maps_copy_s',
             'maps_write_s', 'maps_render_s')) for (label, mode) in maps]),
             line('Accumulateurs RAM / snapshots bruts sur disque',
-            'Volume logique (Mio)', [('Trois cartes en memoire', 'maps_all',
-            val('maps_memory_bytes', 1 / 2 ** 20)), ('Pressions de tous les snapshots',
+            'Volume logique (Mo)', [('Trois cartes en memoire', 'maps_all',
+            val('maps_memory_bytes', 1e-6)), ('Pressions de tous les snapshots',
             'maps_all', lambda r: 4 * float(r['nodes']) * ((int(r['steps'])
-            + int(r['interval']) - 1) // int(r['interval'])) / 2 ** 20)])])
+            + int(r['interval']) - 1) // int(r['interval'])) / 1e6)])])
     map_path = args.input.with_name(args.input.stem + '_maps.csv')
     if map_path.exists():
         with map_path.open(newline='') as stream:

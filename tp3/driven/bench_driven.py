@@ -125,7 +125,9 @@ def main():
     ap.add_argument("--mesh", type=int, default=10, help="elements par direction (S=10, M=15, L=20)")
     ap.add_argument("--timemax", type=float, default=1.5)
     ap.add_argument("--dt", type=float, default=0.001, help="pas de temps (s) ; 0 = --auto-dt (CFL)")
-    ap.add_argument("--sponge", type=float, default=400, help="bords absorbants (m), pour que l'onde sorte")
+    ap.add_argument("--sponge", type=float, default=400, help="epaisseur des bords absorbants (m)")
+    ap.add_argument("--taper-delta", type=float, default=0.015,
+                    help="largeur (m) de la gaussienne d'amortissement ; 0,015 (defaut de semproxy) n'amortit que les noeuds du bord")
     ap.add_argument("--interval", type=int, default=50, help="k de la sortie reguliere")
     ap.add_argument("--roi", default="1500:2000,1500:2000,1500:2000", help="region d'interet x0:x1,y0:y1,z0:z1")
     ap.add_argument("--trigger", type=float, default=0.005, help="seuil d'evenement sur max|p| dans la ROI")
@@ -141,20 +143,25 @@ def main():
                     help="temps vu par l'application (buffered) et/ou temps de persistance (fsync)")
     ap.add_argument("--keep-snaps", action="store_true", help="conserver les snapshots")
     ap.add_argument("--only", nargs="*", help="ne lancer que ces scenarios")
+    ap.add_argument("--panels", nargs="*", help="scenarios traces dans la figure (defaut : tous)")
+    ap.add_argument("--plot-only", action="store_true", help="refaire la figure a partir des journaux de --out")
     a = ap.parse_args()
+    if a.plot_only:
+        plot(Path(a.out), [n for n, e in scenarios(a) if e is not None], a)
+        return
 
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     base = ["--ex", str(a.mesh), "--ey", str(a.mesh), "--ez", str(a.mesh),
             "--timemax", str(a.timemax), "--quiet",
-            "--boundaries-size", str(a.sponge), "--is-snapshots",
+            "--boundaries-size", str(a.sponge), "--taper-delta", str(a.taper_delta), "--is-snapshots",
             "--snap-time-interval", str(a.interval)]
     base += ["--dt", str(a.dt)] if a.dt > 0 else ["--auto-dt"]
     nature = ("temps : %d executions par scenario%s ; io-sync %s" %
               (a.repeat, ", 1re ecartee (echauffement)" if a.repeat > 1 else
                "", "/".join(a.io_sync)))
     env_info.write(out / "env.json", a.exe, note=nature,
-                   config={"mesh": a.mesh, "timemax": a.timemax, "dt": a.dt or "auto", "sponge_m": a.sponge,
+                   config={"mesh": a.mesh, "timemax": a.timemax, "dt": a.dt or "auto", "sponge_m": a.sponge, "taper_delta_m": a.taper_delta,
                            "interval": a.interval, "roi": a.roi, "trigger": a.trigger,
                            "change": a.change, "max_gap": a.max_gap, "stop": a.stop,
                            "patience": a.patience, "check": a.check, "repeat": a.repeat})
@@ -232,12 +239,16 @@ def plot(out, names, a):
     names = [n for n in names if (out / n / "driven.csv").exists()]
     if not names:
         return
+    if a.panels:
+        names = [n for n in a.panels if n in names]
     fig, axes = plt.subplots(len(names), 1, figsize=(9, 2.1 * len(names)), sharex=True)
     if len(names) == 1:
         axes = [axes]
+    with_roi = {n for n, e in scenarios(a) if e and "--driven-roi" in e}
     for ax, name in zip(axes, names):
         d = pd.read_csv(out / name / "driven.csv")
-        ax.semilogy(d.time_s, d.roi_max.clip(lower=1e-6), color="0.3", lw=1, label="max|p| (ROI)")
+        where = "ROI" if name in with_roi else "domaine"
+        ax.semilogy(d.time_s, d.roi_max.clip(lower=1e-6), color="0.3", lw=1, label=f"max|p| ({where})")
         w = d[d.written == 1]
         ax.vlines(w.time_s, 1e-6, 2, color="tab:blue", lw=0.8, alpha=0.6, label="snapshot ecrit")
         s = d[d.reason == "stop"]
@@ -246,10 +257,11 @@ def plot(out, names, a):
         if name in ("evenement", "arret_roi", "combine"):
             ax.axhline(a.trigger, color="tab:orange", ls="--", lw=1, label="seuil evenement")
         ax.set_ylim(1e-6, 2)
-        ax.set_ylabel("max|p|")
-        ax.set_title(f"{name} : {len(w)} snapshots", fontsize=9, loc="left")
-        ax.legend(fontsize=7, loc="lower right")
-    axes[-1].set_xlabel("temps (s)")
+        ax.set_ylabel("max|p|", fontsize=11)
+        ax.tick_params(labelsize=10)
+        ax.set_title(f"{name} : {len(w)} snapshots", fontsize=11, loc="left")
+        ax.legend(fontsize=9, loc="lower right")
+    axes[-1].set_xlabel("temps (s)", fontsize=11)
     fig.tight_layout()
     fig.savefig(out / "driven_decisions.png", dpi=130)
     print(f"\nfigure : {out / 'driven_decisions.png'}")

@@ -93,7 +93,7 @@ def plot_lines(filename, title, y_label, thread_counts, series, zero_based=True,
     xtics = ", ".join(f'{gnuplot_string(label)} {value}' for label, value in zip(labels, thread_counts))
     yrange = "[0:*]" if zero_based else "[*:*]"
 
-    script = f'''set terminal pngcairo size 1500,950 font "Sans,12" noenhanced
+    script = f'''set terminal pngcairo size 1000,680 font "Sans,19" noenhanced
 set output {gnuplot_string(str(output))}
 set title {gnuplot_string(title)}
 set ylabel {gnuplot_string(y_label)}

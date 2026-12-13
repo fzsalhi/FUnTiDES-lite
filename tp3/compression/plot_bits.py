@@ -91,9 +91,9 @@ def main():
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    plt.rcParams.update({"font.size": 9, "axes.edgecolor": TEXT2, "axes.labelcolor": TEXT,
+    plt.rcParams.update({"font.size": 10.5, "axes.edgecolor": TEXT2, "axes.labelcolor": TEXT,
                          "xtick.color": TEXT2, "ytick.color": TEXT2, "axes.titlecolor": TEXT})
-    fig, axes = plt.subplots(2, 2, figsize=(11, 7.6), sharex=True)
+    fig, axes = plt.subplots(2, 2, figsize=(8.6, 7.0), sharex=True)
     panels = [
         ("max_err_norm", "(a) Erreur de quantification max (/ max|p|)", True, ""),
         ("err_energie_pct", "(b) Erreur max sur l'énergie Σp² (%)", True, ""),
@@ -113,10 +113,6 @@ def main():
                 ax.plot([f16_x + 0.25 * (i - 1)], f[col], ls="none", marker=MARKERS[i], ms=8,
                         mfc="white", mec=COLORS[i], mew=2, zorder=3,
                         label=f"{labels[i]} (f16)" if col == "max_err_norm" else None)
-            # etiquette directe a gauche du premier point (le plus petit N)
-            if len(q) and col == "err_vitesse_pct":
-                ax.annotate(labels[i], (q.bits.iloc[0], q[col].iloc[0]), textcoords="offset points",
-                            xytext=(-9, 0), ha="right", va="center", color=TEXT, fontsize=8)
         if col in ("err_front_m", "err_vitesse_pct"):
             # zone ou les conclusions sont identiques a la reference pour toutes les series
             q = allm[~allm.f16]
@@ -126,7 +122,7 @@ def main():
                 ax.axvspan(same[0] - 0.5, f16_x + 0.7, color="#efefef", zorder=0, lw=0)
                 ax.annotate(f"N ≥ {same[0]} : conclusions\nidentiques à la référence",
                             (same[0] - 0.3, 0.55), xycoords=("data", "axes fraction"),
-                            color=TEXT2, fontsize=8)
+                            color=TEXT2, fontsize=9)
         if col == "max_err_norm":
             n = np.linspace(min(bits_all), max(bits_all), 100)
             ax.plot(n, 1 / (2 * (2 ** (n - 1) - 1)), color=TEXT, ls=(0, (3, 3)), lw=1, zorder=4,
@@ -134,12 +130,12 @@ def main():
         if col == "err_vitesse_pct":
             ax.axhline(a.seuil_vitesse, color=TEXT2, ls=":", lw=1)
             ax.annotate(f"{a.seuil_vitesse:g} % (indicatif)", (max(bits_all), a.seuil_vitesse),
-                        textcoords="offset points", xytext=(-4, 4), ha="right", color=TEXT2, fontsize=8)
+                        textcoords="offset points", xytext=(-4, 4), ha="right", color=TEXT2, fontsize=9)
         if logy:
             ax.set_yscale("log")
         else:
             ax.set_ylim(bottom=0)
-        ax.set_title(title, loc="left", fontsize=10)
+        ax.set_title(title, loc="left", fontsize=11)
         ax.grid(True, color=GRID, lw=0.8)
         ax.set_axisbelow(True)
         for side in ("top", "right"):
@@ -150,11 +146,13 @@ def main():
     for ax in axes[1]:
         ax.set_xticks(bits_all + [f16_x])
         ax.set_xticklabels([f"{b}\n÷{32 / b:.3g}" for b in bits_all] + ["f16\n÷2"])
-        ax.set_xlabel("nombre de bits N   (et facteur de réduction du volume, 32/N)")
-    axes[0, 0].legend(fontsize=7.5, frameon=False, loc="lower left")
-    fig.suptitle("Quantification : erreur brute et effet sur les conclusions de l'analyse TP2",
-                 x=0.01, ha="left", fontsize=12, color=TEXT)
-    fig.tight_layout(rect=(0, 0, 1, 0.96))
+        ax.set_xlabel("bits N (réduction du volume 32/N)")
+    handles, names = axes[0, 0].get_legend_handles_labels()
+    fig.legend(handles, names, fontsize=9.5, frameon=False, loc="lower center",
+               ncol=3, bbox_to_anchor=(0.5, 0.0))
+    fig.suptitle("Quantification : erreur brute et effet sur les conclusions",
+                 x=0.01, ha="left", fontsize=12.5, color=TEXT)
+    fig.tight_layout(rect=(0, 0.09, 1, 0.96))
     fig.savefig(out, dpi=150)
     print(f"figure : {out}\nvaleurs : {out.with_suffix('.csv')}")
     with pd.option_context("display.width", 160):

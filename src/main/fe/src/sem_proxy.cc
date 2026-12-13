@@ -287,6 +287,7 @@ SEMproxy::SEMproxy(const SemProxyOptions& opt)
   durable_outputs_ = opt.io_sync == "fsync";
   record_receivers_ = opt.record_receivers;
   quiet_ = opt.quiet;
+  step_probes_ = opt.step_probes;
   cout << boolalpha;
   bool isElastic = isElastic_;
   const SolverFactory::methodType methodType = getMethod(opt.method);
@@ -434,8 +435,10 @@ void SEMproxy::run()
   {
     const auto computeStart = tp1::Clock::now();
     m_solver->computeOneStep(dt_, step, solverData);
-    Kokkos::fence();  // account for device work in the compute stage
-    metrics_.compute_s += tp1::seconds(computeStart);
+    if (step_probes_) {
+      Kokkos::fence();  // account for device work in the compute stage
+      metrics_.compute_s += tp1::seconds(computeStart);
+    }
     metrics_.completed_steps = step + 1;
 
     if (record_receivers_) {
@@ -471,9 +474,11 @@ void SEMproxy::run()
     // in snapshot_write_s: they are taken out of other_processing_s.
     const double writesBefore = metrics_.snapshot_write_s;
     const bool keepRunning = runInSituProcessing(step);
-    Kokkos::fence();
-    metrics_.other_processing_s += tp1::seconds(processingStart) -
-                                   (metrics_.snapshot_write_s - writesBefore);
+    if (step_probes_) {
+      Kokkos::fence();
+      metrics_.other_processing_s += tp1::seconds(processingStart) -
+                                     (metrics_.snapshot_write_s - writesBefore);
+    }
     if (!keepRunning) break;
     swap(i1, i2);
     std::swap(solverData.m_i1, solverData.m_i2);

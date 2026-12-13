@@ -85,7 +85,7 @@ def draw(output, name, title, panels):
         raise ValueError('Une figure doit contenir entre un et quatre panneaux')
     rows = 1 if len(panels) <= 2 else 2
     cols = 1 if len(panels) == 1 else 2
-    width, height = 1800, 760 if rows == 1 else 1260
+    width, height = 1300, 640 if rows == 1 else 1200
     destination = output / (name + '.png')
     temporary = output / ('.' + name + '.png')
     blocks, commands = [], []
@@ -93,9 +93,9 @@ def draw(output, name, title, panels):
         commands += ['unset logscale', 'unset label', 'set autoscale', 'set format x "%g"',
                      'set format y "%g"', 'set grid ytics back lc rgb "#d9dce3"',
                      'set border 3 lc rgb "#6b7280"', 'set tics nomirror',
-                     'set key outside bottom center horizontal maxcols 2 font ",11"',
-                     'set lmargin 11', 'set rmargin 3', 'set tmargin 3', 'set bmargin 5',
-                     'set title ' + gnuplot_string(item['title']),
+                     'set key outside bottom center horizontal maxcols 2 width 3 font ",16"',
+                     'set lmargin 12', 'set rmargin 3', 'set tmargin 3', 'set bmargin 6',
+                     'set title ' + gnuplot_string(item['title']) + ' font ",17"',
                      'set ylabel ' + gnuplot_string(item['ylabel'])]
         if 'bars' in item:
             block = f'data_{index}'
@@ -131,9 +131,9 @@ def draw(output, name, title, panels):
                 style = '1:2:3:4 with yerrorlines' if errors is not None else '1:2 with linespoints'
                 plots.append(f'${block} using {style} lw 2.5 pt {7+j*2} ps 1.0 lc rgb "{COLORS[j]}" title {gnuplot_string(curve["label"])}')
         commands.append('plot ' + ', '.join(plots))
-    script = '\n'.join(blocks) + f'\nset terminal pngcairo size {width},{height} enhanced font "Sans,12"\n'
+    script = '\n'.join(blocks) + f'\nset terminal pngcairo size {width},{height} enhanced font "Sans,19"\n'
     script += 'set output ' + gnuplot_string(str(temporary)) + '\n'
-    script += f'set multiplot layout {rows},{cols} rowsfirst title {gnuplot_string(title)} font ",17"\n'
+    script += f'set multiplot layout {rows},{cols} rowsfirst title {gnuplot_string(title)} font ",20"\n'
     script += '\n'.join(commands) + '\nunset multiplot\nunset output\n'
     result = subprocess.run(['gnuplot'], input=script, text=True, capture_output=True)
     if result.returncode or not temporary.exists():
@@ -152,12 +152,12 @@ def workflow(campaign, data, adhoc, insitu):
     modes = [('Ad-hoc', adhoc), ('In-situ', insitu)]
     panels = [panel(campaign, 'Temps complet : simulation + post-traitement', 'Temps (s)',
                     [(label, mode, value('workflow_s')) for label,mode in modes]),
-              panel(campaign, 'Volume des donnees et resultats', 'Volume (Mio)',
-                    [(label, mode, value('workflow_output_bytes', 1/2**20)) for label,mode in modes], log_y=True),
+              panel(campaign, 'Volume des donnees et resultats', 'Volume (Mo)',
+                    [(label, mode, value('workflow_output_bytes', 1e-6)) for label,mode in modes], log_y=True),
               panel(campaign, 'Calcul : min, max, moyenne et variance', 'Temps cumule (ms)',
                     [('Ad-hoc NumPy', adhoc, value('adhoc_analysis_s', 1000)),
                      ('In-situ', insitu, value(compute, 1000))]),
-              phases(campaign, 'Sorties et analyse, hors calcul de la simulation', modes,
+              phases(campaign, 'Sorties et analyse, hors calcul', modes,
                      [('Bruts : ecriture + lecture', total('snapshot_write_s', 'sismo_write_s', 'adhoc_read_s')),
                       ('Calcul des statistiques', total('adhoc_analysis_s', compute)),
                       ('Copies des resultats', value(copies)),
@@ -172,11 +172,11 @@ def fft(campaign):
                          max(0, float(r['fft_total_s'])-float(r['fft_compute_s'])-float(r['fft_write_s'])))
     return [panel(campaign, 'Workflow : simulation + statistiques + FFT', 'Temps (s)',
                   [('Ad-hoc NumPy',a,value('workflow_s')), ('In-situ cuFFT',b,value('workflow_s'))]),
-            panel(campaign, 'Volume des donnees et resultats', 'Volume (Kio)',
-                  [('Ad-hoc NumPy',a,value('workflow_output_bytes',1/1024)), ('In-situ cuFFT',b,value('workflow_output_bytes',1/1024))]),
+            panel(campaign, 'Volume des donnees et resultats', 'Volume (Ko)',
+                  [('Ad-hoc NumPy',a,value('workflow_output_bytes',1e-3)), ('In-situ cuFFT',b,value('workflow_output_bytes',1e-3))]),
             panel(campaign, 'Calcul spectral NumPy / noyau cuFFT', 'Temps (microsecondes)',
                   [('NumPy + amplitudes (double)',a,value('adhoc_fft_compute_s',1e6)), ('Noyau cuFFT (simple)',b,value('fft_compute_s',1e6))]),
-            phases(campaign, 'Traitement complet, hors calcul de la simulation', [('Ad-hoc',a),('In-situ',b)],
+            phases(campaign, 'Traitement complet, hors calcul', [('Ad-hoc',a),('In-situ',b)],
                    [('Bruts : ecriture + lecture',total('sismo_write_s','adhoc_read_s')),
                     ('Calcul : statistiques + FFT',lambda r: float(r['adhoc_analysis_s'])-float(r['adhoc_fft_prepare_s'])+float(r['sismo_stats_s'])+float(r['fft_compute_s'])),
                     ('Preparation, plan et copies',overhead),
@@ -188,8 +188,8 @@ def slices(campaign):
     if not campaign.has(a,b): return []
     return [panel(campaign,'Workflow avec visualisation','Temps (s)',
                   [('Volume complet',a,value('workflow_s')),('Slice',b,value('workflow_s'))]),
-            panel(campaign,'Volume brut, hors images','Volume (Mio)',
-                  [('Volume complet',a,value('snapshot_bytes',1/2**20)),('Slice',b,value('slice_bytes',1/2**20))]),
+            panel(campaign,'Volume brut, hors images','Volume (Mo)',
+                  [('Volume complet',a,value('snapshot_bytes',1e-6)),('Slice',b,value('slice_bytes',1e-6))]),
             phases(campaign,'Preparation et E/S', [('Volume',a),('Slice',b)],
                    [('Selection, extraction et copie',total('slice_setup_s','slice_extract_s','slice_copy_s')),
                     ('Ecriture des donnees',total('snapshot_write_s','slice_write_s')),
@@ -207,8 +207,8 @@ def host_device(campaign):
                    ('GPU + copie du resultat',a,total('stats_compute_s','stats_copy_s',scale=1000))]),
             panel(campaign,'Reduction GPU ou acces CPU via UVM','Traitement cumule (ms)',
                   [('CPU via UVM',c,value('stats_compute_s',1000)),('GPU + copie du resultat',a,total('stats_compute_s','stats_copy_s',scale=1000))]),
-            panel(campaign,'Donnees logiques lues par l hote','Volume cumule (Kio)',
-                  [('Champ complet vers CPU',b,value('stats_transfer_bytes',1/1024)),('Resultats de reduction GPU',a,value('stats_transfer_bytes',1/1024))],log_y=True),
+            panel(campaign,'Donnees logiques lues par l hote','Volume cumule (Ko)',
+                  [('Champ complet vers CPU',b,value('stats_transfer_bytes',1e-3)),('Resultats de reduction GPU',a,value('stats_transfer_bytes',1e-3))],log_y=True),
             panel(campaign,'Impact sur le calcul de la simulation','Calcul de la simulation (ms)',
                   [('Analyse CPU via UVM',c,value('compute_s',1000)),('Analyse GPU',a,value('compute_s',1000))])]
 
@@ -239,7 +239,7 @@ def scalability(campaigns, primary):
                     series=[measured,
                             dict(label=f'Modele N^{exponent}',values=[measured['values'][0]*(n/x[0])**exponent for n in x])])
     result=[curve(primary,'Nombre de pas sous CFL','steps','Pas de temps',1),
-            curve(primary,'Volume d un champ float32','nodes','Volume (Kio)',3,4/1024)]
+            curve(primary,'Volume d un champ float32','nodes','Volume (Ko)',3,4e-3)]
     for backend in ['cpu','gpu']:
         campaign=campaigns.get(backend)
         if campaign and campaign.has('scaling_cfl'):

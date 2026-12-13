@@ -5,6 +5,10 @@ Pas de temps sous CFL (lineaire en N),10336 (L : 155)
 Octets par noeud et par snapshot (mesure L),4.40
 "Debit de calcul GPU (mesure L, sous-occupe)",1.64e+09 noeud-pas/s
 Debit d'ecriture fsync mesure (L),11.6 Mo/s
-Cout des stats in situ (mesure L),1.24 ns par noeud et par snapshot
+Cout des stats in situ mesure a L (domine par la latence),"1.24 ns par noeud et par analyse, 85.3 us par analyse"
+Bande passante memoire GPU (constructeur),360 Go/s
+"Stats in situ, modele bande passante",une lecture du champ float32 par analyse
 Calcul 1 GPU equivalent (s),1.194e+05
-Stats in situ 1 GPU equivalent (s),705.8
+"Une analyse statistique, modele bande passante (s)",0.2111
+"Stats in situ, 30 analyses (s)",6.333
+Stats in situ a chaque pas (s),2182

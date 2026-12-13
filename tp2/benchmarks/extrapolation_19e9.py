@@ -11,6 +11,7 @@ TARGET_NODES = 19e9
 ORDER = 2
 SNAPSHOTS_PHYSICAL = 30
 STEP_INTERVAL = 50
+GPU_BANDWIDTH = 360e9  # octets/s, bande passante memoire constructeur de la RTX 4000 Ada
 RATES = [("NFS mesure (petits fichiers)", None), ("NFS 1 Gb/s sature", 100e6), ("FS parallele HPC", 100e9)]
 
 
@@ -96,17 +97,25 @@ def main():
         ("Octets par noeud et par snapshot (mesure L)", f"{bytes_per_node:.2f}"),
         ("Debit de calcul GPU (mesure L, sous-occupe)", f"{1 / seconds_per_node_step:.3g} noeud-pas/s"),
         ("Debit d'ecriture fsync mesure (L)", f"{measured_rate / 1e6:.3g} Mo/s"),
-        ("Cout des stats in situ (mesure L)", f"{stats_per_node_call * 1e9:.3g} ns par noeud et par snapshot"),
+        ("Cout des stats in situ mesure a L (domine par la latence)",
+         f"{stats_per_node_call * 1e9:.3g} ns par noeud et par analyse, {1e6 * stats_compute / snap_count:.3g} us par analyse"),
+        ("Bande passante memoire GPU (constructeur)", f"{GPU_BANDWIDTH / 1e9:.0f} Go/s"),
+        ("Stats in situ, modele bande passante", "une lecture du champ float32 par analyse"),
     ]
     print("Hypotheses")
     for name, value in hypotheses:
         print(f"  {name:<46} {value}")
 
-    target_stats = TARGET_NODES * SNAPSHOTS_PHYSICAL * stats_per_node_call
+    stats_call = 4 * TARGET_NODES / GPU_BANDWIDTH
+    target_stats = SNAPSHOTS_PHYSICAL * stats_call
+    stats_every_step = target_steps * stats_call
     print(f"\nCalcul sur 1 GPU equivalent : {human_time(target_compute)}"
           f" ; sur 1000 GPU (scalabilite parfaite) : {human_time(target_compute / 1000)}")
-    print(f"Stats in situ sur 1 GPU equivalent : {human_time(target_stats)}"
+    print(f"Une analyse statistique (bande passante) : {human_time(stats_call)}")
+    print(f"Stats in situ, {SNAPSHOTS_PHYSICAL} analyses : {human_time(target_stats)}"
           f" ({100 * target_stats / target_compute:.2g} % du calcul)")
+    print(f"Stats in situ a chaque pas : {human_time(stats_every_step)}"
+          f" ({100 * stats_every_step / target_compute:.2g} % du calcul)")
 
     table = []
     for name, volume in volumes:
@@ -131,7 +140,9 @@ def main():
         writer.writerow(["hypothese", "valeur"])
         writer.writerows(hypotheses)
         writer.writerow(["Calcul 1 GPU equivalent (s)", f"{target_compute:.4g}"])
-        writer.writerow(["Stats in situ 1 GPU equivalent (s)", f"{target_stats:.4g}"])
+        writer.writerow(["Une analyse statistique, modele bande passante (s)", f"{stats_call:.4g}"])
+        writer.writerow([f"Stats in situ, {SNAPSHOTS_PHYSICAL} analyses (s)", f"{target_stats:.4g}"])
+        writer.writerow(["Stats in situ a chaque pas (s)", f"{stats_every_step:.4g}"])
 
 
 if __name__ == "__main__":

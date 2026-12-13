@@ -330,7 +330,8 @@ class SEMproxy
   int snap_time_interval_;
   std::string snap_folder_;
   std::string snap_format_, sismo_format_, metrics_file_;
-  bool durable_outputs_ = false, record_receivers_ = true, quiet_ = false;
+  bool durable_outputs_ = false, record_receivers_ = true, quiet_ = false,
+       step_probes_ = true;
   bool coords_written_ = false;  // coords.bin already written (full field)
   tp1::Metrics metrics_;
   arrayInt receiver_nodes_;

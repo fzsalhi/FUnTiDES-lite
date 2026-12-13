@@ -75,6 +75,7 @@ class SemProxyOptions
   std::string io_sync = "buffered";  // buffered | fsync
   bool record_receivers = true;
   bool quiet = false;
+  bool step_probes = true;
   std::string visu_plane = "XY";
   float visu_position = 0.5f;
   int visu_width = 256;
@@ -246,6 +247,9 @@ class SemProxyOptions
         cxxopts::value<bool>(o.record_receivers))
         ("quiet", "Disable pressure diagnostics in the time loop",
         cxxopts::value<bool>(o.quiet))
+        ("step-probes",
+        "Fence and time each stage of every step (false: one fence at the end, only run_s is measured)",
+        cxxopts::value<bool>(o.step_probes))
         ("stats-interval",
         "Number of time steps between two in-situ statistics (0 = disabled)",
         cxxopts::value<int>(o.stats_interval))

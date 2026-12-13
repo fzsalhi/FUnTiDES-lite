@@ -48,10 +48,10 @@ def q(text):
     return '"' + str(text).replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def gnuplot(output, blocks, body, size="1500,950"):
+def gnuplot(output, blocks, body, size="1100,750"):
     output.unlink(missing_ok=True)
     script = "\n".join(blocks) + f'''
-set terminal pngcairo size {size} font "Sans,12" noenhanced
+set terminal pngcairo size {size} font "Sans,20" noenhanced
 set output {q(output)}
 {body}
 unset multiplot
@@ -130,7 +130,7 @@ set grid ytics
 set yrange [0:*]
 set ylabel "Temps (s)"
 set xlabel "Configuration"
-set key top left font ",10"
+set key top left font ",16"
 ''' + "\n".join(plots)
     gnuplot(out / "workflow_steps.png", blocks, body, size="1600,1100")
     write_csv(out / "workflow_steps.csv", table)
@@ -176,14 +176,14 @@ def io_share_figure(c, out):
             overhead.append((f"{bl} {fl}", o_vals))
     if not share:
         return
-    b1, p1 = line_panel("share", "Part des E/S : (ecriture + lecture) / (calcul + ecriture + lecture)",
+    b1, p1 = line_panel("share", "(ecriture + lecture) / (calcul + ecriture + lecture)",
                         "Part des E/S (%)", share, xs, c.sizes)
-    b2, p2 = line_panel("over", "Temps ajoute par les sorties : simulation avec sorties - sans sorties",
+    b2, p2 = line_panel("over", "Temps ajoute par les sorties",
                         "Surcout du temps total (s)", overhead, xs, c.sizes)
     body = (f"set multiplot layout 1,2 title {q(f'Poids des E/S selon la taille (mediane, {c.io_sync})')}\n"
-            "set grid xtics ytics\nset xlabel \"Configuration\"\nset key top left font \",10\"\n"
+            "set grid xtics ytics\nset xlabel \"Configuration\"\nset key below horizontal maxcols 2 font \",16\"\n"
             + p1 + "\n" + p2)
-    gnuplot(out / "io_share.png", b1 + b2, body, size="1700,800")
+    gnuplot(out / "io_share.png", b1 + b2, body, size="1300,780")
     write_csv(out / "io_share.csv", table)
 
 
@@ -194,11 +194,11 @@ def fit(xs, ys):
 
 
 def human(nbytes):
-    for unit in ("o", "Kio", "Mio", "Gio", "Tio", "Pio"):
-        if abs(nbytes) < 1024:
+    for unit in ("o", "Ko", "Mo", "Go", "To", "Po"):
+        if abs(nbytes) < 1000:
             return f"{nbytes:.3g} {unit}"
-        nbytes /= 1024
-    return f"{nbytes:.3g} Eio"
+        nbytes /= 1000
+    return f"{nbytes:.3g} Eo"
 
 
 def volume_figure(c, out):
@@ -227,18 +227,18 @@ def volume_figure(c, out):
         curves.append(f'$vol{j} using 1:2 with points pt {7 + 2 * j} ps 2 lc rgb "{color}" '
                       f'title {q(f"{fl} : mesures (S, M, L)")}')
         curves.append(f'({a:.9g}*x + {b0:.9g}) with lines dt 2 lw 2 lc rgb "{color}" '
-                      f'title {q(f"{fl} : {sa:.3g} o par noeud et par snapshot ; 19e9 noeuds -> {human(target_snap)} par snapshot, {human(target)} pour {count} snapshots")}')
+                      f'title {q(f"{fl} : {sa:.3g} o/noeud/snapshot, a 19e9 noeuds {human(target_snap)}/snapshot")}')
         labels.append(f'set label {len(labels) + 1} {q(human(target))} at {TARGET_NODES:.6g},{target:.6g} '
                       f'offset -8,{1 - 2 * j} textcolor rgb "{color}"')
         labels.append(f'set arrow from {TARGET_NODES:.6g},graph 0 to {TARGET_NODES:.6g},graph 1 nohead dt 3 lc rgb "#777777"')
-    body = f'''set title {q(f"Volume ecrit (snapshots + sismogrammes, {count} snapshots par execution) - extrapolation lineaire")}
+    body = f'''set title {q(f"Volume ecrit par execution ({count} snapshots + sismogrammes)")}
 set logscale xy
 set format x "%.0e"
 set xrange [{min(c.nodes.values()) / 2:.6g}:{TARGET_NODES * 5:.6g}]
 set xlabel "Nombre de noeuds"
 set ylabel "Volume ecrit par execution (octets)"
 set grid xtics ytics mxtics mytics
-set key top left font ",11"
+set key top left font ",16"
 {chr(10).join(labels)}
 plot {", ".join(curves)}'''
     gnuplot(out / "volume_extrapolation.png", blocks, body)
@@ -271,9 +271,9 @@ def sync_figure(c, other, out):
     if not panels:
         return
     body = (f"set multiplot layout 1,{len(panels)} title {q('Ecriture sans et avec fsync (mediane)')}\n"
-            "set grid xtics ytics\nset xlabel \"Configuration\"\nset key top left font \",10\"\n"
+            "set grid xtics ytics\nset xlabel \"Configuration\"\nset key top left font \",16\"\n"
             + "\n".join(panels))
-    gnuplot(out / "buffered_vs_fsync.png", blocks, body, size=f"{850 * len(panels)},800")
+    gnuplot(out / "buffered_vs_fsync.png", blocks, body, size=f"{650 * len(panels)},680")
     write_csv(out / "buffered_vs_fsync.csv", table)
 
 
