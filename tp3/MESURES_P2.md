@@ -42,8 +42,8 @@ Identique du TP1 au TP3 : domaine 2000 m × 2000 m × 2000 m, ordre 2, maillage 
 Protocole des temps : 1 exécution de chauffe écartée + 5 mesures, médiane et min/max, en `buffered` et en `fsync`.
 
 **Écarts à la configuration de référence, et pourquoi :**
-- *Sorties pilotées* : des bords absorbants de 400 m sont ajoutés (`--boundaries-size 400`) pour que l'onde puisse quitter le domaine. Même ainsi, en 1,5 s l'onde est encore dans la zone d'intérêt à la fin du calcul : les scénarios d'arrêt anticipé ne s'arrêtent pas dans la configuration de référence. L'étude des décisions d'arrêt se fait à part, sur une simulation plus longue (`--mesh 20 --dt 0 --timemax 3`) : c'est un résultat de décisions, pas de temps.
-- *Bornes globales* : `AMAX` doit être le max|p| de la simulation de référence de même taille (`max_abs` de `erreurs.csv`).
+- *Sorties pilotées* : des bords absorbants de 400 m sont ajoutés (`--boundaries-size 400`) pour que l'onde puisse quitter le domaine. Dans la configuration de référence (1,5 s), l'arrêt global se déclenche aux trois tailles (pas 496 à S, 494 à M, 408 à L) ; l'arrêt sur la région d'intérêt ne se déclenche pas, car l'onde y reste au-dessus du seuil jusqu'à la fin du calcul. L'étude des décisions d'arrêt sur une simulation plus longue (`--mesh 20 --dt 0 --timemax 3`) se fait à part : c'est un résultat de décisions, pas de temps.
+- *Bornes globales* : `AMAX` doit être le max|p| de la simulation de référence de même taille, c'est-à-dire le maximum de |min| et |max| sur tous les snapshots de `quant_S/results_ref/snapshots_stats.csv`.
 
 ## 4. Résultats, scripts et nature des temps
 

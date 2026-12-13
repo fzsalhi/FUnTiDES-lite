@@ -1,0 +1,15 @@
+ref = quant_S/results_ref : v_front = 1140.881652114906, max|p| = 1.901
+
+run               err max/min  err energie  err r_front    v_front  dv/v (%)       R2
+-------------------------------------------------------------------------------------
+results_f16         2.084e-04    8.800e-04            0    1140.88     0.000   0.9012
+results_int4        4.832e-02    1.242e-01          207    1178.61     3.307   0.9177
+results_int6        1.592e-02    2.178e-02          109    1090.85    -4.385   0.8749
+results_int8        3.221e-03    5.757e-03         55.7    1130.11    -0.944   0.8905
+results_int10       2.262e-04    1.300e-03         18.3    1140.88     0.000   0.9012
+results_int12       1.376e-04    2.677e-04            0    1140.88     0.000   0.9012
+results_int16       1.013e-05    1.877e-05            0    1140.88     0.000   0.9012
+
+err max/min : erreur max sur max(p) et min(p), normalisee par max|p|
+err energie : erreur relative max sur sum p^2 (snapshots non nuls)
+err r_front : ecart max (unites du maillage) du rayon du front

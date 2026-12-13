@@ -1,0 +1,10 @@
+hypothese,valeur
+Noeuds cibles,1.9e+10
+Elements par axe (ordre 2),"1334 (L : 20, x66.7)"
+Pas de temps sous CFL (lineaire en N),10336 (L : 155)
+Octets par noeud et par snapshot (mesure L),4.40
+"Debit de calcul GPU (mesure L, sous-occupe)",1.64e+09 noeud-pas/s
+Debit d'ecriture fsync mesure (L),11.6 Mo/s
+Cout des stats in situ (mesure L),1.24 ns par noeud et par snapshot
+Calcul 1 GPU equivalent (s),1.194e+05
+Stats in situ 1 GPU equivalent (s),705.8

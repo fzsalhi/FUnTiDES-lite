@@ -1,0 +1,35 @@
+{
+  "tag": "int4",
+  "n_snapshots": 30,
+  "n_nodes": 29791,
+  "bytes_read": 896160,
+  "read_s": 0.30706350500304325,
+  "compute_s": 0.0584071469970695,
+  "total_s": 0.36547065200011275,
+  "detail": {
+    "read_coords": {
+      "total_s": 0.2808399720001944,
+      "count": 1
+    },
+    "read_pass1": {
+      "total_s": 0.014663983000446024,
+      "count": 30
+    },
+    "compute_pass1": {
+      "total_s": 0.051204672999119794,
+      "count": 30
+    },
+    "read_pass2": {
+      "total_s": 0.01155955000240283,
+      "count": 30
+    },
+    "compute_pass2": {
+      "total_s": 0.006664362997980788,
+      "count": 30
+    },
+    "wavefront_fit": {
+      "total_s": 0.0005381109999689215,
+      "count": 1
+    }
+  }
+}
