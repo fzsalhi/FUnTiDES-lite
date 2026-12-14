@@ -63,6 +63,48 @@ def read_compress(path):
     return s
 
 
+def plot_snapshot_ratios(directory):
+    path = directory / "snapshots.csv"
+    if not path.is_file():
+        raise SystemExit(f"Mesures par snapshot absentes : {path}")
+    data = pd.read_csv(path)
+    data = data[data.warmup == 0]
+    policy = "buffered" if "buffered" in set(data.io_sync) else "fsync"
+    data = data[data.io_sync == policy]
+    metadata = json.loads((directory / "env.json").read_text())
+    dt = metadata["config"]["dt"]
+    sys.path.insert(0, str(ROOT / "tp2" / "benchmarks"))
+    from plot_tp2_benchmarks import draw
+
+    panels = []
+    for mode in ("raw+rle", "int8+rle"):
+        curves = []
+        times = None
+        for size in SIZES:
+            group = data[(data.config == mode) & (data["size"] == size)]
+            if group.empty:
+                continue
+            ratios = (group.raw_bytes / group.stored_bytes).groupby(group.step)
+            values = ratios.median().sort_index()
+            current_times = [(step + 1) * dt for step in values.index]
+            if times is not None and current_times != times:
+                raise ValueError("Instants des snapshots incompatibles")
+            times = current_times
+            curves.append(dict(label=size, values=values.tolist()))
+        if curves:
+            panels.append(dict(
+                title=mode, ylabel="Float32 brut / fichier compresse",
+                xlabel="Temps physique (s)", x=times,
+                ticks=[f"{v:.2f}" if i % 5 == 0 else ""
+                       for i, v in enumerate(times)],
+                series=curves,
+            ))
+    if not panels:
+        raise SystemExit("Aucune serie raw+rle ou int8+rle a tracer")
+    draw(directory, "ratios_par_snapshot",
+         "Evolution du taux de compression des snapshots — " + policy, panels)
+
+
 def run_one(a, size, config, sync, tag, work):
     n = SIZES[size]
     snap = work / "snaps"
@@ -100,6 +142,12 @@ def run_one(a, size, config, sync, tag, work):
              nodes=j.get("nodes"), backend=j.get("backend"),
              execution_space=j.get("execution_space"))
     if config in COMPRESS or config == NOCSV:
+        with cmp_csv.open(newline="") as handle:
+            for row in csv.DictReader(handle):
+                a.snapshot_rows.append(dict(
+                    size=size, config=config, io_sync=sync, run=tag,
+                    warmup=int("warmup" in tag), **row,
+                ))
         c = read_compress(cmp_csv)
         m.update(snap_ratio=c["raw"] / c["stored"], stored_bytes=c["stored"],
                  csv_bytes=c["csv_bytes"], compress_ms=c["comp_ms"],
@@ -151,7 +199,12 @@ def main():
     ap.add_argument("--io-sync", nargs="+", default=["buffered", "fsync"],
                     choices=["buffered", "fsync"])
     ap.add_argument("--configs", default="")
+    ap.add_argument("--plot-only", type=Path)
     a = ap.parse_args()
+    if a.plot_only:
+        plot_snapshot_ratios(a.plot_only)
+        return
+    a.snapshot_rows = []
 
     a.exe = Path(a.exe).resolve()
     if not a.exe.is_file():
@@ -191,6 +244,10 @@ def main():
     shutil.rmtree(work, ignore_errors=True)
     s = summarize(pd.DataFrame(rows))
     s.to_csv(out / "summary.csv", index=False)
+    if a.snapshot_rows:
+        pd.DataFrame(a.snapshot_rows).to_csv(out / "snapshots.csv", index=False)
+        if {"raw+rle", "int8+rle"} & set(configs):
+            plot_snapshot_ratios(out)
     cols = [c for c in ["size", "config", "io_sync", "compute_s_med",
                         "snapshot_write_s_med", "fsync_s_med", "snap_ratio_med",
                         "overhead_total_%"] if c in s]

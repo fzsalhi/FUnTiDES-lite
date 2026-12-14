@@ -43,7 +43,7 @@ done; done
 OMP_NUM_THREADS=4 python3 tp3/driven/bench_driven.py --out driven_arret --mesh 20 --dt 0 \
     --timemax 3 --interval 10 --max-gap 50 --patience 10 --repeat 2
 ```
-Paramètres par défaut (configuration de référence du projet) : 10 éléments par direction, dt = 0,001 s, 1,5 s, sortie régulière tous les 50 pas, bords absorbants de 400 m, ROI = coin `1500:2000` sur les trois axes (la source est au centre), T = 0,005, tol ∈ {0,05 ; 0,2 ; 0,5} avec un écart maximal de 250 pas, arrêt à 20 % du pic pendant 100 vérifications. En 1,5 s l'onde est encore dans la ROI à la fin du calcul : les scénarios d'arrêt ne s'arrêtent pas, d'où la seconde commande (`--dt 0` = `--auto-dt`). Le script produit `resume.csv` et `driven_decisions.png` (max\|p\| dans la ROI au cours du temps, avec les snapshots écrits).
+Paramètres par défaut (configuration de référence du projet) : 10 éléments par direction, dt = 0,001 s, 1,5 s, sortie régulière tous les 50 pas, bords absorbants de 400 m, ROI = coin `1500:2000` sur les trois axes (la source est au centre), T = 0,005, tol ∈ {0,05 ; 0,2 ; 0,5} avec un écart maximal de 250 pas, arrêt à 20 % du pic pendant 100 vérifications. En 1,5 s, le critère d'arrêt sur la ROI ne se déclenche pas ; le critère global peut au contraire arrêter avant l'arrivée dans cette zone. La seconde commande étudie une simulation plus longue (`--dt 0` = `--auto-dt`). Le script produit `resume.csv` et `driven_decisions.png` (max\|p\| dans la ROI au cours du temps, avec les snapshots écrits).
 
 Résultats des décisions sur la simulation longue (20³, auto-dt, 3 s, sortie régulière tous les 10 pas, une exécution) :
 
@@ -61,7 +61,7 @@ Résultats des décisions sur la simulation longue (20³, auto-dt, 3 s, sortie r
 
 Le coût des indicateurs est d'environ 0,3 à 1 ms par vérification, soit autour de 1 % du temps de calcul. Ces temps viennent d'une seule exécution sur CPU : les mesures de temps se font avec `--repeat 6` sur la machine GPU (voir `tp3/MESURES_P2.md`).
 
-## À discuter dans le rapport (ce qu'on risque de manquer)
+## Limites des critères de sortie
 
 - **Seuil d'événement** : en dessous de T, rien n'est écrit. Le début de l'arrivée (le précurseur de faible amplitude, entre 0,5 et 0,63 s ici) est perdu. T se choisit comme `AMAX` en quantification : à partir d'un run pilote, ou du niveau de bruit.
 - **Fréquence adaptative** : les snapshots se concentrent sur la phase forte, près de la source. Les phases faibles (arrivée et réflexions dans la ROI) n'ont presque plus de snapshots. Un `tol` trop petit écrit **plus** que la sortie régulière (tol = 0,05 : 234 %). Le seuil doit être relié à l'amplitude qu'on veut suivre.

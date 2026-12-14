@@ -12,6 +12,8 @@ TARGET_NODES = 19e9
 ORDER = 2
 SNAPSHOTS_PHYSICAL = 30
 STEP_INTERVAL = 50
+PRESSURE_BYTES = 4
+COORDINATE_BYTES = 12
 GPU_BANDWIDTH = 360e9  # octets/s, bande passante memoire constructeur de la RTX 4000 Ada
 XL_SIZE = "XL120"
 RATES = [("NFS mesure (petits fichiers)", None), ("NFS 1 Gb/s sature", 100e6), ("FS parallele HPC", 100e9)]
@@ -87,17 +89,24 @@ def main():
     reduction_rate = 4 * xl_nodes / xl_stats_call
     bytes_per_node = snap_bytes / (snap_count * nodes)
     measured_rate = snap_bytes / write_fsync
-    slice_bytes_per_node = slice_bytes / (slice_count * slice_nodes)
     target_slice_nodes = target_edge ** 2
     stats_per_node_call = stats_compute / (nodes * snap_count)
     receivers = trace_bytes / (4 * steps)
 
     target_compute = TARGET_NODES * target_steps * seconds_per_node_step
-    snapshots_steps = target_steps // STEP_INTERVAL
+    # Le pas 0 produit une sortie ; les coordonnees sont ecrites une seule fois.
+    snapshots_steps = (target_steps + STEP_INTERVAL - 1) // STEP_INTERVAL
+
+    def field_volume(count, field_nodes):
+        return (PRESSURE_BYTES * count + COORDINATE_BYTES) * field_nodes
+
     volumes = [
-        ("Snapshots complets, 1 tous les 0.05 s", SNAPSHOTS_PHYSICAL * TARGET_NODES * bytes_per_node),
-        (f"Snapshots complets, 1 tous les {STEP_INTERVAL} pas", snapshots_steps * TARGET_NODES * bytes_per_node),
-        ("Slices 2D (in situ)", SNAPSHOTS_PHYSICAL * target_slice_nodes * slice_bytes_per_node),
+        ("Snapshots complets, 1 tous les 0.05 s",
+         field_volume(SNAPSHOTS_PHYSICAL, TARGET_NODES)),
+        (f"Snapshots complets, 1 tous les {STEP_INTERVAL} pas",
+         field_volume(snapshots_steps, TARGET_NODES)),
+        ("Slices 2D (in situ)",
+         field_volume(SNAPSHOTS_PHYSICAL, target_slice_nodes)),
         ("Statistiques in situ", stats_bytes),
         (f"Sismogrammes ({receivers:.0f} recepteurs)", receivers * 4 * target_steps),
         ("Sismogrammes (10 000 recepteurs)", 1e4 * 4 * target_steps),
@@ -108,6 +117,9 @@ def main():
         ("Elements par axe (ordre 2)", f"{target_elements:.0f} (L : {elements:.0f}, x{ratio:.1f})"),
         ("Pas de temps sous CFL (lineaire en N)", f"{target_steps} (L : {cfl_steps:.0f})"),
         ("Octets par noeud et par snapshot (mesure L)", f"{bytes_per_node:.2f}"),
+        ("Format extrapole, hors petits JSON",
+         "4 octets/pression/sortie + 12 octets/noeud de coordonnees une fois"),
+        (f"Snapshots tous les {STEP_INTERVAL} pas (pas 0 inclus)", snapshots_steps),
         ("Debit de calcul GPU (mesure L, sous-occupe)", f"{1 / seconds_per_node_step_l:.3g} noeud-pas/s"),
         (f"Debit de calcul GPU (mesure {XL_SIZE}, retenu)", f"{1 / seconds_per_node_step:.3g} noeud-pas/s"),
         ("Debit d'ecriture fsync mesure (L)", f"{measured_rate / 1e6:.3g} Mo/s"),
@@ -149,11 +161,11 @@ def main():
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with open(args.out, "w", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=header)
+        writer = csv.DictWriter(handle, fieldnames=header, lineterminator="\n")
         writer.writeheader()
         writer.writerows(table)
     with open(args.out.with_name(args.out.stem + "_hypotheses.csv"), "w", newline="") as handle:
-        writer = csv.writer(handle)
+        writer = csv.writer(handle, lineterminator="\n")
         writer.writerow(["hypothese", "valeur"])
         writer.writerows(hypotheses)
         writer.writerow(["Calcul 1 GPU equivalent (s)", f"{target_compute:.4g}"])

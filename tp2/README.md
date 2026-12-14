@@ -80,7 +80,11 @@ Les quatre panneaux présentent les temps d’analyse, les données échangées 
 | Bas gauche | Quantité logique de données renvoyées au CPU | Résumés de statistiques GPU / copies explicites du champ complet |
 | Bas droite | Temps de propagation de l’onde sur GPU, hors statistiques et sorties | Statistiques sur GPU / statistiques CPU en mémoire unifiée |
 
-Les temps d’analyse et les quantités de données échangées sont cumulés sur 30 analyses. Le temps de propagation couvre les 1 499 pas. Pour L, les moyennes sont de 2,8 ms pour l’analyse GPU avec retour des résultats, 10,1 ms pour la copie puis l’analyse CPU, et 32 ms pour l’accès CPU en mémoire unifiée. La propagation GPU prend environ 62,6 ms avec l’analyse GPU, contre 99,7 ms avec l’analyse CPU en mémoire unifiée.
+Les temps d’analyse et les quantités de données échangées sont cumulés sur 30 analyses. Le temps de propagation couvre les 1 499 pas. Pour L, les médianes de calcul sont de 2,6 ms pour la réduction GPU et
+9,0 ms pour les statistiques après copie explicite, à laquelle s'ajoutent
+1,1 ms de copie. La lecture CPU en mémoire unifiée prend environ 22,1 ms.
+Le temps de propagation passe alors de 62,8 à 90,1 ms. Ces données correspondent
+à la campagne `tp2_buffered_gpu.csv`.
 
 Les volumes correspondent aux quantités logiques échangées ; le trafic PCIe n’est pas profilé. Dans le mode `cpu`, les migrations UVM sont incluses dans le parcours et aucune copie distincte n’est chronométrée (`stats_copy_s=0`). Les migrations vers le GPU peuvent également augmenter le temps de propagation. Les quatre threads OpenMP concernent la simulation CPU de `cpu_vs_gpu.png` ; les analyses sur l’hôte de `statistiques_cpu_gpu.png` sont séquentielles.
 
@@ -110,7 +114,7 @@ Les familles de traitements sont mesurées dans des exécutions distinctes. Le w
 
 Les temps de calcul, d’écriture, de lecture, d’analyse et de rendu sont séparés. Les graphiques de stockage comptent les données et les résultats, sans les journaux du benchmark. Le temps total du workflow inclut les étapes détaillées.
 
-Les fichiers sont fermés sans forcer leur persistance sur disque (`buffered`, comme au TP1). Les lectures peuvent profiter du cache système. Le paramètre `io_sync` du fichier de configuration permet de mesurer les écritures de simulation avec `fsync`. Les sorties Python restent buffered. Les figures donnent la moyenne et l’écart-type ; le résumé contient aussi la médiane.
+Les campagnes `buffered` ferment les fichiers sans synchronisation explicite ; les campagnes `fsync` ajoutent cette synchronisation. Les lectures peuvent profiter du cache système. Le paramètre `io_sync` du fichier de configuration permet de mesurer les écritures de simulation avec `fsync`. Les sorties Python restent buffered. Les figures donnent la médiane et les extrêmes ; le résumé conserve aussi la moyenne et l’écart-type.
 
 La comparaison de temps garde l’intervalle 50 des deux côtés. Pour la précision, une exécution analyse tous les pas ; les intervalles 1, 2, 5, 10, 20, 50 et 100 sont ensuite extraits. Le maximum de pression et la moyenne temporelle des moyennes spatiales sont comparés à la référence complète. L’erreur est divisée par le maximum global de |p|, déduit des min/max. Un pic entre deux sorties peut être manqué par les snapshots. Les sismogrammes voient tous les pas dans les deux méthodes : leur échantillonnage est identique.
 
@@ -118,7 +122,7 @@ Une vérification par taille compare les statistiques et les spectres sur les m�
 
 ## Résultats et figures
 
-Les données de la campagne du 11 novembre 2026 sont dans `benchmarks/results/` : 180 mesures CPU et 195 mesures GPU, sur le serveur `jessica` (Core Ultra 9 285, RTX 4000 Ada). Chaque cas comporte cinq mesures, après une chauffe exclue des résultats. Les 60 contrôles numériques enregistrés dans les CSV de validation passent, avec des slices identiques au sous-ensemble correspondant du champ complet.
+Les données des campagnes de référence du 12 décembre 2026 sont dans `benchmarks/results/` : 180 mesures CPU et 195 mesures GPU, sur le serveur `jessica` (Core Ultra 9 285, RTX 4000 Ada). Chaque cas comporte cinq mesures, après une chauffe exclue des résultats. Les 60 contrôles numériques enregistrés dans les CSV de validation passent, avec des slices identiques au sous-ensemble correspondant du champ complet.
 
 Les figures sont regroupées dans `benchmarks/plots/`, avec deux ou quatre panneaux par image. Dans le tableau ci-dessous, A, B, C et D désignent respectivement les positions haut gauche, haut droite, bas gauche et bas droite ; pour deux panneaux, A et B désignent la gauche et la droite. Les analyses ad-hoc/in-situ utilisent la campagne CUDA. Les deux campagnes interviennent dans les comparaisons CPU/GPU et la scalabilité. Les résultats OpenMP sont conservés dans les CSV et dans `plots/summary.csv`.
 
@@ -133,7 +137,7 @@ Les figures sont regroupées dans `benchmarks/plots/`, avec deux ou quatre panne
 | `scalabilite.png` | 4 | A : nombre de pas sous CFL ; B : taille d’un champ de pression ; C : propagation CPU ; D : propagation GPU. Mesure / modèle dans chaque panneau. |
 | `cpu_vs_gpu.png` | 2 | A : propagation de l’onde hors sorties ; B : simulation, sauvegarde du snapshot 3D, lecture et image 2D. Une courbe CPU et une courbe GPU. |
 
-Les courbes de temps présentent la moyenne et l’écart-type. Dans les panneaux statistiques, le temps de calcul couvre conjointement min, max, moyenne et variance ; les valeurs de ces quatre statistiques restent dans les fichiers de résultats. Dans `cpu_vs_gpu.png` et les panneaux de propagation sous CFL, le calcul désigne la propagation de l’onde, hors sorties et analyses. Les variantes d’analyse sur l’hôte utilisent une boucle CPU séquentielle ; les quatre threads OpenMP concernent la simulation CPU.
+Les courbes de temps présentent la médiane et les extrêmes des cinq mesures. Dans les panneaux statistiques, le temps de calcul couvre conjointement min, max, moyenne et variance ; les valeurs de ces quatre statistiques restent dans les fichiers de résultats. Dans `cpu_vs_gpu.png` et les panneaux de propagation sous CFL, le calcul désigne la propagation de l’onde, hors sorties et analyses. Les variantes d’analyse sur l’hôte utilisent une boucle CPU séquentielle ; les quatre threads OpenMP concernent la simulation CPU.
 
 L’axe horizontal représente S/M/L, sauf pour la précision (intervalle entre snapshots) et la scalabilité (nombre d’éléments par direction). Les tailles des snapshots et les quantités transférées sont affichées en échelle logarithmique. Le calcul seul de `cpu_vs_gpu.png` utilise également une échelle logarithmique.
 
@@ -146,7 +150,7 @@ Dans `fft.png`, le temps NumPy inclut le calcul des amplitudes. Le temps du noya
 Régénération des figures depuis les CSV de la campagne :
 
 ```bash
-python3 tp2/benchmarks/run_tp2_benchmarks.py --plot-only tp2/benchmarks/results/tp2_20261111T145417.364886Z_gpu.csv
+python3 tp2/benchmarks/run_tp2_benchmarks.py --plot-only tp2/benchmarks/results/tp2_buffered_gpu.csv
 ```
 
 Le CSV CPU de la même campagne est détecté automatiquement. Sélection explicite des deux sources :
@@ -158,7 +162,7 @@ python3 tp2/benchmarks/plot_tp2_benchmarks.py --compare CHEMIN_cpu.csv CHEMIN_gp
 Sélection des figures :
 
 ```bash
-python3 tp2/benchmarks/run_tp2_benchmarks.py --plot-only tp2/benchmarks/results/tp2_20261111T145417.364886Z_gpu.csv --figures snapshots,fft,slices
+python3 tp2/benchmarks/run_tp2_benchmarks.py --plot-only tp2/benchmarks/results/tp2_buffered_gpu.csv --figures snapshots,fft,slices
 ```
 
 La régénération complète supprime les anciens fichiers de tracé répertoriés dans les dossiers `plots/cpu/`, `gpu/` et `cpu_vs_gpu/`. Les mesures CSV/JSON et les archives sont conservées.
@@ -167,27 +171,31 @@ La régénération complète supprime les anciens fichiers de tracé répertori�
 
 ## Résultats de la campagne
 
-Les valeurs ci-dessous sont les moyennes du workflow CUDA sur cinq répétitions, en secondes. La FFT concerne les sismogrammes ; les quatre statistiques restent min, max, moyenne et variance.
+Les figures utilisent `tp2_buffered_cpu.csv` et `tp2_buffered_gpu.csv`, collectés
+le 12 décembre 2026. Les campagnes `tp2_fsync_*` conservent les essais avec
+synchronisation. Les valeurs suivantes sont les médianes du workflow CUDA :
 
-| Traitement | S ad-hoc | S in-situ | M ad-hoc | M in-situ | L ad-hoc | L in-situ |
+| Traitement | S ad-hoc (s) | S in situ (s) | M ad-hoc (s) | M in situ (s) | L ad-hoc (s) | L in situ (s) |
 |---|---:|---:|---:|---:|---:|---:|
-| Statistiques des snapshots | 0,517 | 0,323 | 0,611 | 0,413 | 0,775 | 0,325 |
-| Statistiques des sismogrammes | 0,359 | 0,375 | 0,363 | 0,374 | 0,403 | 0,360 |
-| Statistiques et FFT des sismogrammes | 0,397 | 0,341 | 0,365 | 0,354 | 0,369 | 0,395 |
+| Statistiques des snapshots | 1,308 | 0,509 | 1,298 | 0,543 | 1,578 | 0,513 |
+| Statistiques des sismogrammes | 0,537 | 0,541 | 0,642 | 0,499 | 0,555 | 0,516 |
+| Statistiques et FFT | 0,607 | 0,853 | 0,556 | 0,873 | 0,555 | 0,868 |
 
-Pour les snapshots L, l’in-situ réduit le workflow d’un facteur 2,38 et le volume d’environ 9,11 Mo à 3,45 Ko. Les E/S évitées comptent davantage que les quelques millisecondes de différence entre les calculs statistiques.
+Pour les snapshots L, le workflow passe de 1,58 à 0,51 s et le volume de 9,1 Mo
+à environ 3,4 Ko. Les écritures et relectures évitées comptent davantage que
+les quelques millisecondes d'écart entre NumPy et la réduction Kokkos.
 
-Pour L, le GPU accélère la propagation seule d’environ 106 fois par rapport aux quatre threads CPU. Sur le workflow avec visualisation, le rapport est d’environ 3,32 : le rendu CPU et les E/S limitent le gain global.
+Pour les sismogrammes, les traces binaires occupent seulement 24 Ko et les
+intervalles des temps se recouvrent pour les statistiques. Le noyau cuFFT prend
+environ 21 µs, mais le plan coûte 0,305 s dans cette campagne. Le workflow FFT
+in situ atteint ainsi 0,868 s contre 0,555 s en ad-hoc. Ce coût fixe concerne
+nos exécutions courtes ; il ne décrit pas le coût d'un plan réutilisé.
 
-Pour les sismogrammes, l’ad-hoc écrit environ 25 Ko, contre 414 octets de statistiques in-situ. Le gain de stockage est net, mais l’écart de temps reste proche de la dispersion pour plusieurs cas. Les mesures n’établissent pas un avantage systématique en temps.
-
-Pour les FFT L, le noyau cuFFT prend environ 17 µs contre 282 µs pour le calcul spectral NumPy. Le traitement cuFFT complet atteint toutefois environ 10,9 ms, avec près de 5 ms de plan et d’allocation. Le workflow complet est ici plus lent en in-situ (0,395 s contre 0,369 s), avec une dispersion de 0,033 s côté in-situ. Le gain du noyau ne suffit pas à établir un gain du workflow.
-
-Les configurations S, M et L utilisent quatre récepteurs et 1 499 échantillons par trace. Le travail de la FFT est donc identique aux trois tailles. À L, les 26 ms d’écart moyen du workflow FFT restent inférieurs à l’écart-type de 33 ms côté in-situ ; ces mesures ne suffisent pas à établir un seuil de rentabilité. Pour les statistiques seules, les moyennes à L sont de 0,360 s en in-situ et 0,403 s en ad-hoc. Le calcul en flux ajoute environ 8 ms de statistiques pendant les 1 499 pas. L’analyse ad-hoc traite les signaux d’un seul bloc après lecture.
-
-Pour la visualisation L, la slice réduit les données brutes de 9,10 Mo à 0,229 Mo, soit un facteur proche de 40. Le workflow passe de 2,764 s à 2,517 s : le gain est d’environ 9 %, car le rendu du même plan 2D prend environ 2 s dans les deux cas.
-
-À un intervalle de 50 pas, l’erreur du maximum, normalisée par max |p|, vaut environ 1,23 % pour S, 5,78 % pour M et 11,05 % pour L. L’accord numérique entre méthodes à données identiques reste bien meilleur : écart maximal d’environ 2,2 × 10⁻⁹ sur les statistiques des snapshots et 2,0 × 10⁻⁷ sur les spectres. L’erreur d’échantillonnage domine donc ici l’erreur de calcul des analyses.
+La slice L réduit les données de 9,1 à 0,229 Mo. Le workflow passe de 4,22 à
+3,55 s : le rendu du même plan 2D reste présent dans les deux cas. À 50 pas
+entre snapshots, l'erreur normalisée du maximum vaut environ 1,2 %, 5,8 % et
+11,0 % sur S, M et L. Les 27 contrôles CPU et les 33 contrôles GPU passent pour
+chaque mode d'E/S, soit 120 contrôles sur les campagnes de référence.
 
 ## Scalabilité
 

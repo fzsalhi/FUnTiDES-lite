@@ -20,7 +20,7 @@ HEADER_FIELDS = ("magic", "version", "mode", "nbits", "flags", "reserved",
 HEADER_SIZE = struct.calcsize(HEADER_FMT)
 assert HEADER_SIZE == 40, f"en-tete de {HEADER_SIZE} octets, attendu 40"
 
-# !! A verifier dans ton enum / tes constantes C++ !!
+# Modes et drapeaux definis dans tp3/include/compression.hpp.
 MODE_RAW, MODE_F16, MODE_INTN = 0, 1, 2
 FLAG_DELTA, FLAG_RLE = 1, 2
 
@@ -39,7 +39,7 @@ def read_cpm(path, dtype_out=np.float32, return_header=False):
 
     if h["flags"] & FLAG_RLE:
         raise NotImplementedError(
-            "payload RLE : ajouter le decodeur (depend de ton format (valeur, compte))")
+            "Decodage RLE non pris en charge par ce lecteur Python")
 
     n = h["n_elements"]
     mode = h["mode"]

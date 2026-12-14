@@ -95,7 +95,7 @@ Les chronos C++ utilisent une horloge monotone. Un `Kokkos::fence()` termine les
 
 Par défaut, `--io-sync buffered` mesure les écritures vers le cache du système. `--io-sync fsync` attend aussi un `fsync` de chaque fichier ; ce temps est inclus dans l'écriture et renseigné séparément comme sous-ensemble, sans le compter deux fois. La lecture suit l'écriture : le cache OS n'est pas vidé, ce n'est pas une mesure de lecture à froid. Le débit affiché est un débit logique du workflow, pas un débit matériel du disque.
 
-Les figures présentent les moyennes et écarts-types des répétitions du benchmark. Pour ces mesures de temps et de volume, `summary.csv` contient aussi les médianes, minimums, maximums et coefficients de variation. Ces minimums et maximums décrivent les mesures du benchmark, pas les valeurs du champ de pression. Les comparaisons graphiques affichent les temps en secondes ou les volumes en Mio. `--no-render` retire le rendu des images : ne pas comparer cette campagne à une campagne qui le mesure.
+Les figures présentent les médianes et les minimums et maximums des répétitions. Pour ces mesures de temps et de volume, `summary.csv` contient aussi les médianes, minimums, maximums et coefficients de variation. Ces minimums et maximums décrivent les mesures du benchmark, pas les valeurs du champ de pression. Les comparaisons graphiques affichent les temps en secondes ou les volumes en Mio. `--no-render` retire le rendu des images : ne pas comparer cette campagne à une campagne qui le mesure.
 
 ## Refaire les figures sans relancer les simulations
 
@@ -103,7 +103,7 @@ Le lanceur peut relire un CSV existant. Aucun exécutable CPU ou GPU n'est néce
 
 ```bash
 python3 tp1/benchmarks/run_benchmarks.py \
-  --plot-only tp1/benchmarks/results/benchmarks_20261111T130533.603751Z.csv \
+  --plot-only tp1/benchmarks/results/benchmarks_20261212T115950.912737Z.csv \
   --columns workflow_wall_s,compute_s,save_s,read_s,raw_output_bytes \
   --threads 4 --clean-plots
 ```
@@ -135,23 +135,32 @@ Le script vérifie que les données utilisent la même machine, les mêmes param
 
 ## Résultats sur le serveur
 
-La campagne `benchmarks_20261111T130533.603751Z` a été exécutée sur `jessica`, avec un Intel Core Ultra 9 285 et une NVIDIA RTX 4000 Ada Generation. La version CPU utilise Kokkos OpenMP avec 4 threads ; la version GPU utilise CUDA. Les deux versions sont compilées en Release.
+Les figures utilisent la campagne du 12 décembre 2026 sur `jessica` : CPU
+OpenMP avec quatre threads et GPU CUDA, compilation Release. Une chauffe est
+écartée, puis cinq répétitions sont conservées. Les points sont les médianes,
+les barres les minimums et maximums. Les lectures suivent les écritures, sans
+purge du cache. Les mesures `fsync` sont conservées dans la campagne séparée
+`benchmarks_20261212T121924.110256Z`.
 
-Les 42 configurations ont chacune été mesurées cinq fois après une exécution de chauffe, soit 210 mesures conservées. Chaque simulation comporte 1 499 pas, avec le même maillage, le même pas de temps et les mêmes récepteurs pour CPU et GPU. Les écritures utilisent le mode `buffered` ; les lectures suivent les écritures, sans vidage du cache système.
+Temps médians du workflow complet, sorties combinées :
 
-Pour les sorties combinées (snapshots et sismogrammes), les temps médians du workflow complet sont :
+| Taille | CPU CSV (s) | GPU CSV (s) | CPU binaire (s) | GPU binaire (s) |
+|---|---:|---:|---:|---:|
+| S | 3,99 | 3,63 | 3,56 | 3,10 |
+| M | 7,82 | 5,50 | 6,23 | 3,88 |
+| L | 13,46 | 6,97 | 10,71 | 4,59 |
 
-| Taille | CPU CSV (s) | GPU CSV (s) | CPU/GPU CSV | CPU binaire (s) | GPU binaire (s) | CPU/GPU binaire |
-|---|---:|---:|---:|---:|---:|---:|
-| S | 3,75 | 3,38 | 1,11 | 3,34 | 2,97 | 1,12 |
-| M | 7,54 | 5,02 | 1,50 | 6,01 | 3,60 | 1,67 |
-| L | 12,88 | 6,72 | 1,92 | 10,53 | 4,21 | 2,50 |
+En L, le calcul seul prend environ 6,63 s sur CPU et 0,074 s sur GPU. Le gain
+du workflow complet est plus faible, car les écritures, relectures et rendus
+restent présents. Le rendu Gnuplot et les analyses sont réalisés sur CPU dans
+les deux cas.
 
-En L, avec les sorties combinées en binaire, le calcul seul passe de 6,63 s sur CPU à 0,073 s sur GPU, soit un rapport d'environ 91. Le rapport sur le workflow complet est de 2,50 : l'initialisation, les sorties et la visualisation occupent une part importante du temps restant. La lecture, l'analyse et le rendu Gnuplot sont réalisés sur CPU dans les deux versions.
+Les 30 snapshots de L occupent environ 9,1 Mo en binaire, coordonnées partagées
+et métadonnées comprises, contre 56 Mo en CSV. Les sismogrammes binaires ne
+représentent qu'environ 24 Ko. La part des E/S et la décomposition du workflow
+sont détaillées dans `io_share.png` et `workflow_steps.png`.
 
-Les 30 snapshots de L occupent 53,80 Mio en CSV contre 8,68 Mio en binaire, coordonnées et métadonnées comprises, soit environ 6,2 fois moins. Les sismogrammes seuls restent beaucoup plus petits : environ 158 Kio en CSV contre 23,7 Kio en binaire. Leur réduction de volume ne se traduit pas systématiquement par un gain sur le temps total ; certaines mesures courtes présentent aussi une dispersion importante, visible dans `summary.csv`.
-
-Les [figures à deux courbes](benchmarks/plots/), le [résumé des répétitions](benchmarks/plots/summary.csv) et la [liste des colonnes tracées](benchmarks/plots/plotted_columns.csv) proviennent du [CSV de mesures](benchmarks/results/benchmarks_20261111T130533.603751Z.csv). La [description de la machine et des paramètres](benchmarks/results/benchmarks_20261111T130533.603751Z.json) accompagne ce CSV.
-
-Le dossier `benchmarks/plots_cpu_threads/` conserve les figures des essais OpenMP précédents. La campagne serveur présentée ici utilise uniquement 4 threads CPU.
-
+Les [mesures](benchmarks/results/benchmarks_20261212T115950.912737Z.csv),
+les [paramètres](benchmarks/results/benchmarks_20261212T115950.912737Z.json) et
+les [figures](benchmarks/plots/) correspondent à cette campagne. Les anciennes
+campagnes restent conservées ; elles ne sont pas mélangées aux résultats actuels.

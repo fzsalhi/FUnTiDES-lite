@@ -6,7 +6,7 @@ Ce document applique l'annexe « Méthodologie de mesure » à la quantification
 
 | Nature | Exemples | Dépend de la machine ? | Protocole |
 |---|---|---|---|
-| **Précision / décisions** | erreur de quantification, conclusions TP2 selon le nombre de bits, bornes globales, nombre de snapshots et octets des sorties pilotées, pas d'arrêt | non : à part les derniers chiffres des valeurs, qui dépendent de l'ordre des additions parallèles, le résultat est le même d'une exécution à l'autre | 1 exécution suffit ; `bench_driven.py --repeat n` vérifie que les décisions sont identiques entre répétitions |
+| **Précision / décisions** | erreur de quantification, conclusions TP2 selon le nombre de bits, bornes globales, nombre de snapshots et octets des sorties pilotées, pas d'arrêt | les derniers chiffres peuvent varier avec l'ordre des additions ; une valeur proche d'un seuil peut aussi modifier une décision | 1 exécution suffit ; `bench_driven.py --repeat n` vérifie que les décisions sont identiques entre répétitions |
 | **Temps** | coût de la quantification CPU / GPU, octets lus par l'hôte, coût des indicateurs pilotés, écriture et fsync | oui | au moins 6 exécutions par configuration, la 1re écartée, médiane + min/max, en `buffered` **et** en `fsync`, sur jessica (§7 de l'annexe) |
 
 Les temps affichés dans les logs des runs de précision (`run_tp2_quant.sh`, `bench_driven.py` sans `--repeat`) ne sont **pas** des mesures de performance : une seule exécution, sur CPU, sans fsync.
@@ -19,7 +19,7 @@ Toutes les campagnes du projet (TP1, TP2, TP3) se font sur la même machine, **j
 |---|---|
 | CPU | Intel Core Ultra 9 285 |
 | GPU | NVIDIA RTX 4000 Ada, 20 Gio (pilote 615.71.10, CUDA 13.4) |
-| Exécutables | `build-openmp` (backend Kokkos OpenMP, `OMP_NUM_THREADS=4`) et `build-cuda` (`nvcc_wrapper`, `sm_89`, cuFFT, README_TP2 §3.2), compilés depuis le même commit |
+| Exécutables | `build-openmp` (backend Kokkos OpenMP, `OMP_NUM_THREADS=4`) et `build-cuda` (`nvcc_wrapper`, `sm_89`, cuFFT, `tp2/README.md`), compilés depuis le même commit |
 | Système de fichiers | NFS (`unityaccount:/account`, monté sur `/autofs/unityaccount/cremi`), quota de 14 Gio ; toutes les sorties y sont écrites |
 | Mémoire, version CUDA | relevées dans l'`env.json` de chaque dossier de résultats |
 
@@ -97,6 +97,6 @@ git add tp3/results/p2
 
 ## 6. Limites connues
 
-- Les résultats de précision et de décisions sont obtenus sur CPU. Ils ne dépendent pas de la machine, aux derniers chiffres près.
+- Les résultats de précision et de décisions sont obtenus sur CPU. Leurs temps ne servent pas à comparer CPU et GPU ; les décisions proches d'un seuil demandent une vérification sur le backend retenu.
 - Le hash de commit des résultats produits avant l'ajout d'`env.json` est celui de la collecte (`env.json` marqué « relevé a posteriori »).
 - Les lectures des scripts d'analyse ad-hoc (`analyze_snapshots.py`) se font juste après l'écriture : elles sont **à chaud** (servies par le cache). Leurs temps ne sont pas exploités ici.

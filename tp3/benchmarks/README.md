@@ -1,102 +1,92 @@
-# TP3 — Benchmarks PPM et cartes cumulées
+# TP3 — Images PPM et cartes cumulées
 
-Mesures sur `jessica` : Intel Core Ultra 9 285, quatre threads OpenMP,
-NVIDIA RTX 4000 Ada Generation, compilation Release.
+Les figures utilisent les campagnes du 12 décembre 2026 sur `jessica` :
+Intel Core Ultra 9 285, NVIDIA RTX 4000 Ada Generation, compilation Release.
+La simulation utilise CUDA, y compris lorsque les couleurs sont calculées sur CPU.
 
-| Taille | Éléments | Nœuds | Image |
+| Taille | Éléments par axe | Nœuds | Image |
 |---|---:|---:|---:|
-| S | 10³ | 9 261 | 21 × 21 |
-| M | 15³ | 29 791 | 31 × 31 |
-| L | 20³ | 68 921 | 41 × 41 |
+| S | 10 | 9 261 | 21 × 21 |
+| M | 15 | 29 791 | 31 × 31 |
+| L | 20 | 68 921 | 41 × 41 |
 
-Domaine de 2 000 m par direction, ordre 2, pas de 0,001 s, 1 499 pas exécutés.
-Une image XY tous les 50 pas donne 30 images. Les pixels sont uniformément
-espacés et prennent la pression du nœud le plus proche.
-Une chauffe exclue, puis cinq mesures : moyenne et écart-type sur les courbes.
-Les temps des étapes sont cumulés ; le temps total comprend initialisation,
-simulation et sorties. La référence sans traitement ne produit aucune donnée.
+Ordre 2, domaine de 2 000 m par direction, pas de 0,001 s, 1 499 pas exécutés.
+Une image XY tous les 50 pas donne 30 sorties. Une chauffe est écartée, puis
+cinq mesures sont conservées. Les points sont les médianes ; les barres donnent
+les minimums et maximums. Les étapes sont cumulées sur l'exécution.
+Les figures utilisent le temps interne `total_s`, avec initialisation et sorties,
+mais sans lancement du processus ni destruction finale de CUDA.
 
-## `ppm_formats.png` — P3 ou P6
+## Figures et résultats
 
-Les courbes comparent les mêmes images générées sur GPU, en texte P3 et en
-binaire P6. En haut : temps total et volume des fichiers. En bas : encodage
-et écriture des images.
+### `ppm_formats.png`
 
-En L, P3 occupe 0,574 Mio contre 0,145 Mio pour P6, à pixels identiques.
-L'encodage passe de 0,850 ms à 0,0059 ms. Le volume est environ quatre fois
-plus faible ; le gain sur le temps total est moins net.
+P3 texte et P6 binaire produisent les mêmes pixels. En haut : temps interne et
+volume. En bas : encodage et écriture. En L, P6 occupe 152 Ko contre 602 Ko pour
+P3, soit environ quatre fois moins. Le temps interne médian vaut 0,287 s en P6
+contre 0,312 s en P3 ; les intervalles des mesures se recouvrent.
 
-## `ppm_cpu_gpu.png` — Calcul de l'image
+### `ppm_cpu_gpu.png`
 
-La simulation reste sur GPU ; seul le calcul de l'image change de processeur.
-En haut : temps total et génération des images. En bas : volume logique des
-pressions ou du RGB, puis calcul de propagation. Le volume affiché ne mesure
-pas les copies réelles entre GPU et CPU.
+La propagation reste sur GPU. Seul le calcul des images change de processeur.
+En haut : temps interne et génération des images. En bas : données utiles lues
+par l'hôte et temps de propagation. Les volumes sont logiques, pas un relevé du
+trafic réel de la mémoire unifiée.
+En L, le temps interne vaut 0,316 s avec couleurs CPU contre 0,287 s avec couleurs
+GPU. Les fichiers sont identiques ; ces petites résolutions limitent le gain.
 
-En L, la génération des 30 images passe de 3,091 ms sur CPU à 1,647 ms sur GPU.
-Les dispersions du temps total se recouvrent : le gain global reste incertain.
+### `normalisation.png`
 
-## `normalisation.png` — Échelle des couleurs
+La palette est bleue pour les pressions négatives, blanche à zéro et rouge pour
+les positives. Les bornes sont symétriques. À gauche : borne utilisée pour L,
+avec maximum local, borne fixe de 2,5 ou maximum des huit dernières images.
+À droite : coût des images pour ces trois méthodes.
+La borne fixe permet de comparer les amplitudes entre images ; la méthode locale
+rend les petites ondes visibles ; la méthode glissante limite les changements
+brusques d'échelle. Les temps restent proches.
 
-Bleu pour les pressions négatives, blanc à zéro, rouge pour les positives.
-Trois bornes sont comparées : maximum de l'image courante, valeur fixe de 2,5
-et maximum des huit dernières images.
-À gauche : évolution de la borne pour L. À droite : coût des images.
+### `cartes_cout.png`
 
-La méthode locale rend les petites ondes visibles. La borne fixe permet de
-comparer les amplitudes entre images. La méthode glissante limite les changements
-brusques. Aucun avantage de temps net ne se dégage.
+Les cartes conservent, en chaque nœud, le maximum de la valeur absolue de la
+pression, le premier pas dépassant 0,01 et la somme de p². Elles demandent
+16 octets par nœud. En haut : temps interne et mises à jour des cartes.
+En bas : mises à jour, copies et sorties ; puis RAM des cartes et volume des
+snapshots sur disque. Ce dernier panneau ne donne pas un taux de compression.
+En L, le temps interne passe de 0,198 s sans traitement à 0,281 s avec les cartes,
+dont 10,8 ms de mises à jour. Leurs accumulateurs occupent 1,1 Mo.
 
-## `cartes_cout.png` — Coût des cartes
+### `cartes_precision.png`
 
-Chaque nœud conserve son amplitude maximale, sa première arrivée au seuil
-absolu 0,01 et sa somme de p² : 16 octets par nœud pour les trois cartes.
-
-En haut : temps total sans traitement et avec les cartes, puis mises à jour
-individuelles ou groupées. En bas : mises à jour, copies, écritures et images
-finales ; puis RAM des cartes et volume des snapshots sur disque.
-En L : 0,324 s sans traitement contre 0,417 s avec les cartes ; les mises à jour
-prennent 10,6 ms et les écritures 52,8 ms. Le dernier panneau compare RAM et
-disque, sans donner un taux de compression.
-
-## `cartes_precision.png` — Tous les pas ou snapshots espacés
-
-La référence utilise tous les pas ; l'autre méthode utilise les snapshots espacés
-de 50 ms. Pour la somme de p², la dernière valeur est maintenue entre deux sorties.
+Les cartes calculées à tous les pas sont comparées à celles des 30 snapshots.
 En haut : erreurs d'amplitude et arrivées manquées. En bas : retards des arrivées
-et erreurs sur la somme de p². La RMSE résume l'erreur sur tous les nœuds ; les
-erreurs d'amplitude et de somme de p² sont divisées par le maximum de leur carte.
+et erreurs de somme de p². Les erreurs des cartes continues sont divisées par
+le maximum de leur référence. Les deux panneaux d'erreurs sont logarithmiques.
+En L, l'erreur maximale d'amplitude vaut 11,02 % ; le retard moyen est de 27,8 ms.
+Un dépassement bref du seuil peut être manqué et détecté plus tard, d'où des
+retards dépassant parfois l'intervalle de 50 ms.
 
-En L : erreur maximale de 11,02 % sur l'amplitude et 2,54 % sur la somme de p².
-Aucun nœud manqué, mais 27,8 ms de retard moyen, jusqu'à 333 ms. Un dépassement
-bref du seuil peut être manqué puis une oscillation ultérieure détectée.
+### `ppm_fsync.png`
 
-## `ppm_fsync.png` — Sans et avec fsync
+Deux courbes par panneau : sans et avec `fsync`. En haut : écriture et
+synchronisation des images P3, puis P6. En bas : temps interne avec P6, puis
+avec les trois cartes. Le CSV de mesures est lui aussi synchronisé.
+En L, le temps interne P6 passe de 0,287 à 0,303 s. Le temps cumulé des appels
+fsync des 30 images P6 est de 30,7 ms. Ces deux écarts ne s'additionnent pas :
+les opérations et la charge du serveur diffèrent entre exécutions. La fermeture
+sur NFS contribue déjà au transfert des fichiers, même en mode `buffered`.
 
-`buffered` utilise le cache système ; `fsync` attend la synchronisation des
-fichiers. Deux courbes par panneau, sans et avec fsync.
-En haut : écriture et synchronisation des P3, puis P6. En bas : temps total
-avec images P6, puis avec les trois cartes. Sans mesures de cartes, le dernier
-panneau détaille le fsync des P6 et du CSV. Le CSV est lui aussi synchronisé.
+## Sources et reproduction
 
-Les résultats actuels sont uniquement en mode `buffered`. Cette nouvelle figure
-attend les mesures avec fsync ; aucun gain chiffré n'est encore établi.
-Les cinq premières figures restent basées sur les résultats sans fsync.
+Les données sont dans [tp3_buffered_gpu.csv](results/tp3_buffered_gpu.csv) et
+[tp3_fsync_gpu.csv](results/tp3_fsync_gpu.csv). Les JSON décrivent les conditions ;
+les fichiers associés `_frames.csv`, `_maps.csv` et `_validation.csv` contiennent
+les détails. Les 66 contrôles passent dans chaque campagne, soit 132 contrôles.
+Les anciennes mesures de novembre sont conservées séparément.
 
-## Données et complément fsync
-
-Les campagnes [CPU](results/tp3_20261112T141952.476279Z_cpu.csv) et
-[GPU](results/tp3_20261112T142957.977461Z_gpu.csv) contiennent 135 et 165 mesures.
-Les 30 contrôles CPU et les 66 contrôles GPU passent. Les petites tailles et la
-dispersion limitent les conclusions sur les grands calculs et le temps total.
-
-Depuis la racine du dépôt, avec le binaire GPU existant :
+Les figures existantes se régénèrent depuis la racine du dépôt, sans simulation :
 
 ```bash
-python3 tp3/benchmarks/benchmark_tp3_visu.py \
-  --exe ./build-cuda/bin/semproxy --expect-backend gpu \
-  --threads 4 --runs 5 --warmups 1 --io-sync fsync \
-  --modes baseline,ppm_gpu_P3,ppm_gpu_P6,maps_all \
-  --compare-input tp3/benchmarks/results/tp3_20261112T142957.977461Z_gpu.csv \
-  --keep-data
+python3 tp3/benchmarks/plot_tp3_mesures.py \
+  --input tp3/benchmarks/results/tp3_buffered_gpu.csv \
+  --compare-input tp3/benchmarks/results/tp3_fsync_gpu.csv
 ```

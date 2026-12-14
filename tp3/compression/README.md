@@ -1,5 +1,25 @@
 # TP3 : compression sans perte (RLE / delta) et pilotage (steering)
 
+> Les tableaux de ce document concernent les anciens essais CPU, avec des
+> configurations différentes de S/M/L du rapport final. Les mesures GPU de
+> décembre sont dans `tp3/results/compress_gpu/` et dans le rapport.
+
+## Données RLE par snapshot
+
+Le lanceur conserve désormais `snapshots.csv`, en plus des totaux de `runs.csv`.
+Le tracé automatique utilise les ratios de chaque snapshot, sans reconstruire
+de points depuis les totaux. La campagne GPU existante ne contient pas ce CSV.
+Une collecte séparée peut être exécutée sur le serveur avec le binaire existant :
+
+```bash
+python3 scripts/benchmarks/bench_tp3_compress.py \
+  --exe build-cuda/bin/semproxy --output tp3/results/compress_evolution \
+  --sizes S,M,L --configs raw+rle,int8+rle --io-sync buffered \
+  --runs 5 --warmups 1 --threads 4
+```
+
+Le fichier `ratios_par_snapshot.png` sera produit par ce script après les mesures.
+
 Cette partie ajoute au pipeline in-situ de FUnTiDES-lite :
 
 1. une **compression sans perte** (RLE, avec delta optionnel) appliquée après la quantification, sur les **snapshots** et sur les **sismogrammes** ;

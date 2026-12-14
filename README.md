@@ -2,6 +2,14 @@
 
 **FUnTiDES** is a collection of simplified codes that represent real scientific applications. It serves as a standard tool for evaluating and comparing the performance of various high-performance computing (HPC) systems, particularly those used for scientific simulations.
 
+## Travaux pratiques
+
+- [TP1 : sorties et analyses ad-hoc](tp1/README.md).
+- [TP2 : analyses in situ et comparaison des workflows](tp2/README.md).
+- [TP3 : visualisation et cartes cumulées](tp3/benchmarks/README.md).
+- [Protocole de quantification et sorties pilotées](tp3/MESURES_P2.md).
+- [Rapport](rapport.pdf), [source LaTeX](rapport/rapport.tex).
+
 ---
 
 ## Included Applications
@@ -32,7 +40,7 @@ The SEM proxy currently supports:
 
 The current SEM proxy supports the following data container:
 
-- `std::vector` (default for serial )
+- `Kokkos::View` for the CPU and CUDA configurations used in the TPs.
 
 ---
 
@@ -41,20 +49,20 @@ The current SEM proxy supports the following data container:
 ### Step 1: Compile and Install
 
 ```sh
-mkdir build
-cd build
-cmake ..
-make install
+cmake -S . -B build-openmp -DCMAKE_BUILD_TYPE=Release \
+  -DUSE_KOKKOS=ON -DUSE_VECTOR=OFF -DENABLE_CUDA=OFF \
+  -DCOMPILE_FD=OFF -DSEMPROXY_ENABLE_CUFFT=OFF
+cmake --build build-openmp --target semproxy -j 4
 ```
 
-By default, this builds the applications in sequential mode using `std::vector`.
-Both SEM and FD applications are compiled.
+This command builds SEM with the Kokkos OpenMP backend used in the experiments.
+CUDA configuration and benchmark commands are documented in the TP directories.
 
 ### Step 2: Run Examples
 
 ```sh
-# Run SEM simulation with 100 x 100 x 100 elements
-./bin/semproxy \
+# Run SEM simulation with 50 x 50 x 50 elements
+./build-openmp/bin/semproxy \
     --order 3 \
     --ex 50 --ey 50 --ez 50 \
     --lx 2000 --ly 2000 --lz 2000 \
@@ -63,10 +71,7 @@ Both SEM and FD applications are compiled.
     --is-snapshots \
     --snap-time-interval 10 \
     --snap-folder results/snapshots_bin \
-    --snap-format bin (ou csv)
-
-# Run FD simulation
-./bin/fdproxy
+    --snap-format bin
 ```
 
 ---
@@ -81,8 +86,8 @@ The following options can be used to configure your build:
 | `COMPILE_SEM`          | Enable compilation of the SEM proxy (default: ON)                           |
 | `ENABLE_CUDA`          | Enable CUDA backend (used by Kokkos)                                        |
 | `ENABLE_PYWRAP`        | Enable Python bindings via pybind11 (experimental)                          |
-| `USE_KOKKOS`           | Enable Kokkos support (serial by default, CUDA/OpenMP with flags)           |
-| `USE_VECTOR`           | Use `std::vector` for data arrays (enabled by default unless Kokkos is used)|
+| `USE_KOKKOS`           | Enable the Kokkos CPU/OpenMP or CUDA configuration           |
+| `USE_VECTOR`           | Legacy vector containers; disabled in the TP configurations|
 
 ---
 

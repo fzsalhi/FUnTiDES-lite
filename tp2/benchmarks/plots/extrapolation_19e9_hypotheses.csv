@@ -3,6 +3,8 @@ Noeuds cibles,1.9e+10
 Elements par axe (ordre 2),"1334 (L : 20, x66.7)"
 Pas de temps sous CFL (lineaire en N),10336 (L : 155)
 Octets par noeud et par snapshot (mesure L),4.40
+"Format extrapole, hors petits JSON",4 octets/pression/sortie + 12 octets/noeud de coordonnees une fois
+Snapshots tous les 50 pas (pas 0 inclus),207
 "Debit de calcul GPU (mesure L, sous-occupe)",1.64e+09 noeud-pas/s
 "Debit de calcul GPU (mesure XL120, retenu)",4.36e+09 noeud-pas/s
 Debit d'ecriture fsync mesure (L),11.6 Mo/s
