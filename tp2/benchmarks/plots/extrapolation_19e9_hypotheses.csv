@@ -4,11 +4,13 @@ Elements par axe (ordre 2),"1334 (L : 20, x66.7)"
 Pas de temps sous CFL (lineaire en N),10336 (L : 155)
 Octets par noeud et par snapshot (mesure L),4.40
 "Debit de calcul GPU (mesure L, sous-occupe)",1.64e+09 noeud-pas/s
+"Debit de calcul GPU (mesure XL120, retenu)",4.36e+09 noeud-pas/s
 Debit d'ecriture fsync mesure (L),11.6 Mo/s
 Cout des stats in situ mesure a L (domine par la latence),"1.24 ns par noeud et par analyse, 85.3 us par analyse"
 Bande passante memoire GPU (constructeur),360 Go/s
-"Stats in situ, modele bande passante",une lecture du champ float32 par analyse
-Calcul 1 GPU equivalent (s),1.194e+05
-"Une analyse statistique, modele bande passante (s)",0.2111
-"Stats in situ, 30 analyses (s)",6.333
-Stats in situ a chaque pas (s),2182
+Cout d'une analyse statistique mesure a XL120,"1.5 ms pour 1.4e+07 noeuds, soit 37.3 Go/s lus (retenu)"
+Calcul 1 GPU equivalent (s),4.502e+04
+"Une analyse statistique, bande passante constructeur (s)",0.2111
+"Une analyse statistique, debit mesure a XL120 (s)",2.038
+"Stats in situ, 30 analyses (s)",61.14
+Stats in situ a chaque pas (s),2.106e+04
