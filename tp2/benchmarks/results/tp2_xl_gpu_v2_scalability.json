@@ -1,0 +1,17 @@
+{
+  "theory": {
+    "snapshot_exponent": 3,
+    "cfl_steps_exponent": 1,
+    "cfl_compute_exponent": 4,
+    "output_fixed_step_interval_exponent": 4,
+    "output_fixed_physical_interval_exponent": 3,
+    "slice_exponent": 2
+  },
+  "measurements": [],
+  "target_nodes": 19000000000,
+  "pressure_bytes": 76000000000,
+  "coordinates_once_bytes": 228000000000,
+  "pressure_buffers_bytes": 152000000000,
+  "slice_pressure_bytes": 28481469.43560795,
+  "projection_note": "Modele a ordre fixe ; champ et coordonnees float32. Les debits buffered ne sont pas des debits physiques du disque."
+}
