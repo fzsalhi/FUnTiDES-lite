@@ -304,7 +304,7 @@ scripts/benchmarks/plots_combined/
 /tp3/data/
 /tp3/benchmarks/results/details/
 
-# TP3 personne 2 : donnees brutes versionnees (annexe de mesure, section 8),
+# TP3 : donnees brutes versionnees (annexe de mesure, section 8),
 # rassemblees par tp3/benchmarks/collect_p2_results.py. Jamais les snapshots.
 !/tp3/results/
 !/tp3/results/**/
