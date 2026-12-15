@@ -6,10 +6,13 @@
 
 ## Données RLE par snapshot
 
-Le lanceur conserve désormais `snapshots.csv`, en plus des totaux de `runs.csv`.
-Le tracé automatique utilise les ratios de chaque snapshot, sans reconstruire
-de points depuis les totaux. La campagne GPU existante ne contient pas ce CSV.
-Une collecte séparée peut être exécutée sur le serveur avec le binaire existant :
+La campagne du 15 décembre 2026 sur `jessica` est conservée dans
+`tp3/results/compress_evolution/`. Elle compare `raw+rle` et `int8+rle` sur
+S, M et L, avec une chauffe exclue et cinq mesures en mode buffered.
+`snapshots.csv` contient les mesures par sortie ; `runs.csv` et `summary.csv`
+contiennent les totaux par exécution et leur résumé.
+
+Reproduction depuis la racine du dépôt :
 
 ```bash
 python3 scripts/benchmarks/bench_tp3_compress.py \
@@ -18,7 +21,9 @@ python3 scripts/benchmarks/bench_tp3_compress.py \
   --runs 5 --warmups 1 --threads 4
 ```
 
-Le fichier `ratios_par_snapshot.png` sera produit par ce script après les mesures.
+La figure `ratios_par_snapshot.png` présente la médiane des cinq mesures
+à chaque instant. Les deux panneaux montrent le RLE seul et la quantification
+int8 suivie du RLE ; chacun contient les courbes S, M et L.
 
 Cette partie ajoute au pipeline in-situ de FUnTiDES-lite :
 
