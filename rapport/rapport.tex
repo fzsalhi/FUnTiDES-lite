@@ -749,13 +749,39 @@ en précisant le nombre de fichiers et les opérations incluses.
 
 \subsection{Choix retenus selon les données}
 
-L'ad-hoc reste plus simple à modifier : une analyse Python peut être relancée
-sur les fichiers conservés sans refaire la propagation. Une nouvelle analyse
-in situ demande de modifier et recompiler le C++, puis de vérifier son effet
-sur la boucle temporelle. Le point d'appel commun des traitements et les
-fonctions de tranche partagées entre TP2 et TP3 limitent les duplications.
-Leur maintenance demande néanmoins des comparaisons numériques avec l'ad-hoc
-et des paramètres de sortie compatibles entre les scripts et le simulateur.
+\textbf{Pour les statistiques des snapshots, nous préférons l'in situ sur GPU.}
+Calculer min, max, moyenne et variance pendant la simulation évite d'écrire
+puis de relire tout le champ. Pour la taille L, le workflow passe de 1,58
+à 0,51\,s. Ce choix évite aussi le ralentissement de la propagation observé
+avec la lecture directe du champ depuis le CPU en mémoire unifiée.
+
+\textbf{Pour les snapshots à conserver, nous choisissons le binaire int8,
+avec des bornes par snapshot et sans RLE.} L'int8 divise le volume des
+pressions par quatre ; ajouter le RLE donne un rapport légèrement moins bon
+de 3,90 pour la taille L. Nous passons à 12 bits si la précision des analyses
+retenues le demande. Conserver quelques champs permet de relancer une analyse
+Python sans refaire la simulation. Une nouvelle analyse in situ demande,
+elle, une modification du C++ et une recompilation.
+
+\textbf{Pour les sismogrammes, nous préférons l'ad-hoc en binaire.}
+Les quatre traces ne pèsent que 24\,Ko pour la taille L et les statistiques
+in situ n'apportent pas de gain de temps mesurable. Nous gardons donc les
+signaux complets et faisons les statistiques et la FFT avec NumPy après la
+simulation. Sur nos traces courtes, les 0,30\,s du premier plan cuFFT
+pénalisent le workflow in situ.
+
+\textbf{Pour la visualisation, nous choisissons les slices et les images P6
+produites sur GPU.} P6 conserve les mêmes pixels que P3 avec quatre fois
+moins de volume. Une échelle de couleur fixe permet de comparer les amplitudes
+entre images. Ce choix convient au suivi d'un plan décidé avant le lancement ;
+nous conservons un champ complet si le plan doit pouvoir être changé ensuite.
+
+\textbf{Pour les cartes cumulées, nous retenons l'in situ à chaque pas.}
+Les cartes d'amplitude maximale, de première arrivée et de somme de $p^2$
+évitent de garder tous les champs. Les reconstruire à partir des 30 snapshots
+peut manquer un dépassement de seuil ou retarder une arrivée. Nous acceptons
+ici les 16 octets supplémentaires par nœud et le surcoût de 0,083\,s pour
+la taille L pour conserver ce suivi temporel.
 
 \subsection{Problèmes rencontrés et solutions retenues}
 
